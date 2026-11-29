@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from typing import cast
 
@@ -191,11 +192,42 @@ def test_an_unknown_category_is_a_value_error_not_a_default() -> None:
 
     A raise inside a tool is turned by the loop into a non-retryable `internal` result with a
     fixed message, so this cannot reach the model or a client as text.
+
+    `match=` is load-bearing, not decoration: bare, this test passed whatever the message said --
+    including the stdlib enum's, which echoes the value it rejected. PR #30's review measured
+    that.
     """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="error_category"):
         ToolResult.error(_wire("nonsense"), "x")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="error_category"):
         ToolResult("x", is_error=True, error_category=_wire("nonsense"))
+
+
+def test_the_refusal_names_the_field_and_the_valid_values_never_the_value() -> None:
+    """Both construction paths, because they used to give different messages.
+
+    `error()` coerced with `ErrorCategory(category)`, whose message interpolates the rejected
+    value; direct construction had a hand-written one that did not. A category can reach this
+    library out of a consumer's parsed input, so neither should echo it. Measured on PR #30's
+    first head: the `error()` line below failed with `'AKIA-not-a-category-0123456789' is not a
+    valid ErrorCategory`.
+    """
+    looks_like_a_key = "AKIA-not-a-category-0123456789"
+    builders: tuple[Callable[[], ToolResult], ...] = (
+        lambda: ToolResult.error(_wire(looks_like_a_key), "m"),
+        lambda: ToolResult("m", is_error=True, error_category=_wire(looks_like_a_key)),
+        lambda: ToolResult("m", is_error=True, error_category=cast(ErrorCategory, 3)),
+    )
+    for build in builders:
+        with pytest.raises(ValueError) as caught:
+            build()
+        message = str(caught.value)
+        assert looks_like_a_key not in message
+        assert "3 is not" not in message
+        assert "error_category" in message
+        # The valid values, and from the enum itself, so the message cannot drift off it.
+        for category in ErrorCategory:
+            assert category.value in message
 
 
 def test_a_category_that_is_not_even_a_string_is_refused() -> None:
