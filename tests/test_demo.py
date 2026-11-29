@@ -20,6 +20,7 @@ from agent_container.core import (
     ToolContext,
 )
 from agent_container.core.bedrock import BedrockProvider
+from agent_container.core.loop import LoopEvent, LoopEventKind
 from agent_container.demo import (
     DEFAULT_MESSAGE,
     LOOKUP_FAILURES,
@@ -28,6 +29,7 @@ from agent_container.demo import (
     LookupArgs,
     LookupTool,
     RecordStatusTool,
+    _StopReasons,
     demo_manifest_text,
     execute_demo,
     load_demo_replies,
@@ -269,3 +271,56 @@ async def test_an_empty_answer_prints_no_answer_header() -> None:
     buffer = io.StringIO()
     print_run(outcome, live=False, stream=buffer)
     assert "answer:" not in buffer.getvalue().splitlines()
+
+
+async def test_the_stop_reason_tally_accepts_an_event_built_from_the_wire_value() -> None:
+    """`LoopEventKind` is a `StrEnum` and `LoopEvent.kind` is not coerced, so `is` dropped events.
+
+    The tally fed `print_run`'s per-turn `stop_reason=` lines, and CI's smoke greps one of them.
+    It was green only because `AgentLoop._publish` is the sole publisher inside this library and
+    always passes a member. Nothing stops a replayed or deserialised event, or one of the three
+    apps that import this library and publish on the same bus, from passing `"model_called"` --
+    which is *equal* to the member and is not it. Under `is` that turn's reason vanished without
+    an error.
+
+    Measured before the fix: `reasons == []` here, so the CLI would print no stop reason for the
+    turn. #11 closed the same class in `ToolResult.failure`; `writes()` closed the `Effect` one
+    that FAILED OPEN on PR #9. Issue #11's title called itself the last instance -- this was not.
+    """
+    tally = _StopReasons()
+    wire = LoopEvent(kind="model_called", run_id="r", turn=1, detail="end_turn")  # type: ignore[arg-type]
+
+    # The premise: a wire value really is a plain `str` here, not a coerced member. Without this
+    # the test would pass on an event that was coerced somewhere and prove nothing about `is`.
+    # `kind: object` so these checks are real to mypy: the field is annotated `LoopEventKind`,
+    # and under `warn_unreachable` a check against the declared type reads as dead code. This is
+    # the shape `core/tool.py.__post_init__` uses, for the same reason.
+    kind: object = wire.kind
+    assert not isinstance(kind, LoopEventKind), (
+        "LoopEvent coerces its kind now, so this test guards the wrong thing"
+    )
+    assert kind == LoopEventKind.MODEL_CALLED, "the wire value must equal the member"
+    assert kind is not LoopEventKind.MODEL_CALLED, "...and must not be it, or `is` would work"
+
+    await tally.on_event(wire)
+
+    assert tally.reasons == ["end_turn"], (
+        "a model_called event built from the wire value was dropped from the stop-reason tally: "
+        f"reasons={tally.reasons!r}"
+    )
+
+
+async def test_the_stop_reason_tally_still_ignores_other_event_kinds() -> None:
+    """The twin: `==` must not widen what the tally collects.
+
+    Without this, replacing the comparison with a constant-true expression would leave the test
+    above green while the tally collected every event's detail.
+    """
+    tally = _StopReasons()
+    for kind in (
+        LoopEventKind.TOOL_CALLED,
+        LoopEventKind.TOOL_FAILED,
+        LoopEventKind.BUDGET_EXCEEDED,
+    ):
+        await tally.on_event(LoopEvent(kind=kind, run_id="r", turn=1, detail="should-be-ignored"))
+    assert tally.reasons == [], f"the tally collected a non-model_called event: {tally.reasons!r}"

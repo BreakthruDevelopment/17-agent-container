@@ -170,7 +170,14 @@ class _StopReasons:
         self.reasons: list[str] = []
 
     async def on_event(self, event: LoopEvent) -> None:
-        if event.kind is LoopEventKind.MODEL_CALLED and event.detail:
+        # `==`, not `is`. `LoopEventKind` is a `StrEnum` and `LoopEvent.kind` is not coerced, so
+        # an event built with the wire value `"model_called"` -- by a replayed or deserialised
+        # event, or by any of the three apps that import this library and publish on the bus --
+        # carries a plain `str` that is *equal* to the member but is not it. Under `is` the tally
+        # silently dropped it and the CLI printed no stop reason for that turn. #11 closed the
+        # same class in `ToolResult`, and `writes()` in `core/tool.py` closed the one in `Effect`
+        # that FAILED OPEN on PR #9 (a write tool read as a read); this was the site left.
+        if event.kind == LoopEventKind.MODEL_CALLED and event.detail:
             self.reasons.append(event.detail)
 
 
