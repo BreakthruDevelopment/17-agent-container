@@ -866,20 +866,36 @@ def test_the_approval_record_survives_a_hook_that_rewrites_the_arguments() -> No
 def test_the_unshortened_approval_record_survives_the_hook_too() -> None:
     """`full_description` is documented "fixed when the change was staged". Nothing asserted it.
 
-    The freeze above, two `StagedChangeContract` cases and two shortening tests all read
-    `description`. `full_description` had no killer at all: turning it back into a live view of
-    `self._args` -- #13's defect, one property along -- leaves the whole suite green. Measured
-    that way before this test existed.
+    Turning it back into a live view of `self._args` -- #13's defect, one property along, with
+    `_description`'s capture at construction left in place -- leaves the whole suite green.
+    Measured that way before this test existed.
 
-    It is reachable, so this is the letter *and* the spirit of the contract. The property is
-    public, ships in the wheel, and is the long form an approver is shown when the shortened one
-    is truncated; `_RedactedStaged` reads it at staging (so the wrapper is insulated), but an app
-    reading it after `apply()` to show what was approved would get the amount that ran. Apps 18
-    and 19 are pinned behind #13 for exactly this record.
+    The full pre-#13 revert (both properties live) does fail five tests, but none of the five
+    reaches this property. Four read `description`: the freeze test above, the shortening test
+    below, and two `StagedChangeContract` cases. The fifth,
+    `test_an_undescribable_write_fails_at_the_gate_not_at_the_approver`, reads neither -- it
+    catches the revert only incidentally, because freezing moved the serialization that raises
+    into `__init__`. So the long form was guarded against *this* mutation by nothing at all.
+
+    It is reachable. The property is public -- exported from `agent_container.core`, in its
+    `__all__`, so it ships in the wheel -- and it is the form an approver is shown when the
+    shortened one is truncated, which is why this stages a `long_description` change where the
+    two genuinely differ. `_RedactedStaged` reads it once at staging and stores it (`#21`), so
+    the wrapper is insulated; an app reading it after `apply()` to show what was approved is not.
+    Apps 18 and 19 are pinned behind #13 for exactly this record.
+
+    Not every mutation of this property is unguarded: making it return `self._description`
+    instead is caught by the two redaction tests that straddle the display limit. It is the live
+    view -- the one that reintroduces #13 -- that had no killer.
 
     A test that cannot fail is this repo's recurring defect. This is the one that was missing.
     """
-    change, pay = staged_pay_behind_a_clamp(amount=5000, clamp_to=100)
+    # `long_description=True` on purpose. At the default length `description` and
+    # `full_description` are byte-identical (both 49 chars; the cap is 1000), so no assertion
+    # here could tell the two apart and the premise below would prove nothing. Long, they
+    # diverge: `description` is shortened to 1003 characters with the arguments cut off the end,
+    # `full_description` keeps all 1050. That is also the case the property exists to serve.
+    change, pay = staged_pay_behind_a_clamp(amount=5000, clamp_to=100, long_description=True)
     # Narrowed deliberately: `full_description` is **not** on the `StagedChange` ABC, which
     # promises only `description`. It is a property of this concrete class -- public, exported
     # from `agent_container.core` and in its `__all__`, so it ships in the wheel -- and
@@ -890,10 +906,15 @@ def test_the_unshortened_approval_record_survives_the_hook_too() -> None:
     shown_at_approval = change.full_description
 
     # Premise, so this cannot pass vacuously: the record really carried the approved amount, and
-    # really is the unshortened form rather than `description` under another name.
+    # the value under test really is the unshortened form -- shown by the shortened one being
+    # truncated here, which is what makes these two discriminable at all.
     assert "5000" in shown_at_approval, "the staged record never showed the approved amount"
     assert shown_at_approval.endswith("})"), (
-        f"full_description must be the unshortened form; read {shown_at_approval!r}"
+        f"full_description must carry the arguments; read ...{shown_at_approval[-40:]!r}"
+    )
+    assert not change.description.endswith("})"), (
+        "`description` was not truncated, so this test cannot tell it from `full_description`; "
+        f"read ...{change.description[-40:]!r}"
     )
 
     asyncio.run(change.apply())
