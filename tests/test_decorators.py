@@ -30,6 +30,7 @@ from agent_container.core import (
     StagedChange,
     StagedChangeError,
     Tool,
+    ToolCallChange,
     ToolContext,
     ToolResult,
     TurnOutputCap,
@@ -859,6 +860,74 @@ def test_the_approval_record_survives_a_hook_that_rewrites_the_arguments() -> No
     )
     assert "100" not in change.description.split("amount")[-1], (
         "the record reports the amount that ran, not the one approved"
+    )
+
+
+def test_the_unshortened_approval_record_survives_the_hook_too() -> None:
+    """`full_description` is documented "fixed when the change was staged". Nothing asserted it.
+
+    Turning it back into a live view of `self._args` -- #13's defect, one property along, with
+    `_description`'s capture at construction left in place -- leaves the whole suite green.
+    Measured that way before this test existed.
+
+    The full pre-#13 revert (both properties live) does fail five tests, but none of the five
+    reaches this property. Four read `description`: the freeze test above, the shortening test
+    below, and two `StagedChangeContract` cases. The fifth,
+    `test_an_undescribable_write_fails_at_the_gate_not_at_the_approver`, reads neither -- it
+    catches the revert only incidentally, because freezing moved the serialization that raises
+    into `__init__`. So the long form was guarded against *this* mutation by nothing at all.
+
+    It is reachable. The property is public -- exported from `agent_container.core`, in its
+    `__all__`, so it ships in the wheel -- and it is the form an approver is shown when the
+    shortened one is truncated, which is why this stages a `long_description` change where the
+    two genuinely differ. `_RedactedStaged` reads it once at staging and stores it (`#21`), so
+    the wrapper is insulated; an app reading it after `apply()` to show what was approved is not.
+    Apps 18 and 19 are pinned behind #13 for exactly this record.
+
+    Not every mutation of this property is unguarded: making it return `self._description`
+    instead is caught by the two redaction tests that straddle the display limit. It is the live
+    view -- the one that reintroduces #13 -- that had no killer.
+
+    A test that cannot fail is this repo's recurring defect. This is the one that was missing.
+    """
+    # `long_description=True` on purpose. At the default length `description` and
+    # `full_description` are byte-identical (both 49 chars; the cap is 1000), so no assertion
+    # here could tell the two apart and the premise below would prove nothing. Long, they
+    # diverge: `description` is shortened to 1003 characters with the arguments cut off the end,
+    # `full_description` keeps all 1050. That is also the case the property exists to serve.
+    change, pay = staged_pay_behind_a_clamp(amount=5000, clamp_to=100, long_description=True)
+    # Narrowed deliberately: `full_description` is **not** on the `StagedChange` ABC, which
+    # promises only `description`. It is a property of this concrete class -- public, exported
+    # from `agent_container.core` and in its `__all__`, so it ships in the wheel -- and
+    # `_RedactedStaged` reaches it through `getattr(..., None)` for that reason. The promise under
+    # test is the one `ToolCallChange.full_description`'s own docstring makes.
+    assert isinstance(change, ToolCallChange)
+
+    shown_at_approval = change.full_description
+
+    # Premise, so this cannot pass vacuously: the record really carried the approved amount, and
+    # the value under test really is the unshortened form -- shown by the shortened one being
+    # truncated here, which is what makes these two discriminable at all.
+    assert "5000" in shown_at_approval, "the staged record never showed the approved amount"
+    assert shown_at_approval.endswith("})"), (
+        f"full_description must carry the arguments; read ...{shown_at_approval[-40:]!r}"
+    )
+    assert not change.description.endswith("})"), (
+        "`description` was not truncated, so this test cannot tell it from `full_description`; "
+        f"read ...{change.description[-40:]!r}"
+    )
+
+    asyncio.run(change.apply())
+
+    # The hook really did rewrite the call, or there is nothing for the record to drift towards.
+    assert pay.paid == [100], f"the clamp hook did not run beneath the gate (paid {pay.paid})"
+
+    assert change.full_description == shown_at_approval, (
+        "applying rewrote the unshortened approval record: "
+        f"approved {shown_at_approval!r}, now reads {change.full_description!r}"
+    )
+    assert "100" not in change.full_description.split("amount")[-1], (
+        "the unshortened record reports the amount that ran, not the one approved"
     )
 
 
