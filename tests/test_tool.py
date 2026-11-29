@@ -263,6 +263,65 @@ def test_a_string_subclass_is_handled_by_value_and_not_by_hashing() -> None:
         ToolResult("m", is_error=True, error_category=cast(ErrorCategory, Unhashable("nope")))
 
 
+def test_a_non_string_that_claims_to_equal_everything_is_still_refused() -> None:
+    """The `isinstance(raw, str)` guard, and why it is not decoration.
+
+    Without it the equality walk accepts as well as refuses: this object answers True to any
+    comparison, so it would be *stored* as whichever member the enum defines first -- `TRANSIENT`,
+    the retryable one. A caller defying the annotation would get a retryable error out of
+    nonsense rather than a refusal. PR #33's review measured that; this is what keeps the guard
+    killable.
+    """
+
+    class EqualsAnything:
+        def __eq__(self, other: object) -> bool:
+            return True
+
+        __hash__ = None  # type: ignore[assignment]  # unhashable on purpose: see the test above
+
+    with pytest.raises(ValueError, match="error_category"):
+        ToolResult("m", is_error=True, error_category=cast(ErrorCategory, EqualsAnything()))
+    with pytest.raises(ValueError, match="error_category"):
+        ToolResult.error(cast(ErrorCategory, EqualsAnything()), "m")
+
+
+def test_retryability_is_decided_on_the_member_not_on_the_argument() -> None:
+    """`error()` reads the coerced member, so the flag and the stored category cannot disagree.
+
+    The first half pins the invariant over every member and its wire value. It is a guard and not
+    a proof: every ordinary type agrees whether the flag is decided from the argument or from the
+    member, so it cannot tell those two apart. The second half is the proof, and it needs an
+    inconsistent `__eq__` because that is the only thing that separates them -- PR #33's review
+    named this hole and this is what closes it.
+    """
+    for member in ErrorCategory:
+        for supplied in (member, _wire(member.value)):
+            result = ToolResult.error(supplied, "x")
+            assert result.error_category is member
+            assert result.is_retryable is (result.error_category is ErrorCategory.TRANSIENT)
+
+    class TransientToTheMemberValidationToTheString(str):
+        """Equal to the `TRANSIENT` member, and to the plain string `"validation"`.
+
+        Contrived on purpose: a caller already defying the annotation. Decided from the argument,
+        it is retryable (it equals the `TRANSIENT` member); decided from what is stored, it is a
+        `validation` error and is not. One of those is an audit record that disagrees with itself.
+        """
+
+        def __eq__(self, other: object) -> bool:
+            if isinstance(other, ErrorCategory):
+                return other is ErrorCategory.TRANSIENT
+            return other == "validation"
+
+        __hash__ = None  # type: ignore[assignment]  # unhashable too, as above
+
+    two_faced = ToolResult.error(
+        cast(ErrorCategory, TransientToTheMemberValidationToTheString("x")), "m"
+    )
+    assert two_faced.error_category is ErrorCategory.VALIDATION
+    assert two_faced.is_retryable is False
+
+
 def test_coercion_does_not_loosen_the_consistency_rules() -> None:
     """A wire value must not become a way past `__post_init__`'s other checks."""
     with pytest.raises(ValueError, match="only an error"):

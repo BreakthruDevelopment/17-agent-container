@@ -62,12 +62,20 @@ def _as_category(raw: object) -> ErrorCategory:
     does not promise and `ToolResult`'s callers do not expect -- where it must raise `ValueError`.
     Five members, so the cost is nothing. Equality is also what makes the wire value work at all:
     a `StrEnum` member equals its own value.
+
+    The `isinstance(raw, str)` guard is load-bearing in both directions, which is why it is back
+    after a round without it. Without it the equality walk *accepts* as well as refuses: an object
+    whose `__eq__` answers True to anything would be stored as whichever member comes first in the
+    enum -- `TRANSIENT`, the retryable one -- and an object whose `__eq__` raises would propagate
+    that exception out of a function whose contract is `ValueError`. A category is a string or a
+    member; nothing else gets a vote.
     """
     if isinstance(raw, ErrorCategory):
         return raw
-    for value, member in _CATEGORY_BY_VALUE.items():
-        if raw == value:
-            return member
+    if isinstance(raw, str):
+        for value, member in _CATEGORY_BY_VALUE.items():
+            if raw == value:
+                return member
     raise ValueError(
         "error_category must be an ErrorCategory, one of: " + ", ".join(_CATEGORY_BY_VALUE)
     )
@@ -147,17 +155,17 @@ class ToolResult:
         retryable: bool | None = None,
     ) -> ToolResult:
         """A failed result. `retryable` defaults to True only for transient errors."""
-        # `==`, not `is`, and deliberately: the default is computed from the *parameter*, before
-        # the dataclass exists, and an untyped caller's `"transient"` is equal to the member
-        # without being it. `is` here is the whole of #11 -- `is_retryable=False` for an error
-        # that is in fact transient. Do not "tidy" this back.
+        # Decided on the *coerced member*, not on the parameter. `is` on the parameter is the
+        # whole of #11 -- `is_retryable=False` for an error that is in fact transient -- and `==`
+        # on the parameter fixes that but leaves the flag and the stored category deciding from
+        # two different values, so a caller with an inconsistent `__eq__` could get
+        # `is_retryable=True` stored next to `VALIDATION`. One value decides both.
         #
-        # One coercion site, not two: `__post_init__` normalises what is *stored* a few lines
-        # below, so `error()` does not need to. Coercing here as well would also mean an
-        # unknown category raised the stdlib enum's message, which echoes the value, instead of
-        # `_as_category`'s, which does not.
+        # `_as_category`, never `ErrorCategory(...)`: the stdlib enum's message echoes the value
+        # it rejected. The same helper runs again in `__post_init__` on what is stored, which is
+        # idempotent -- it returns a member unchanged.
         if retryable is None:
-            retryable = category == ErrorCategory.TRANSIENT
+            retryable = _as_category(category) is ErrorCategory.TRANSIENT
         return cls(message, is_error=True, error_category=category, is_retryable=retryable)
 
 
