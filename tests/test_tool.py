@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from typing import cast
 
@@ -191,11 +192,42 @@ def test_an_unknown_category_is_a_value_error_not_a_default() -> None:
 
     A raise inside a tool is turned by the loop into a non-retryable `internal` result with a
     fixed message, so this cannot reach the model or a client as text.
+
+    `match=` is load-bearing, not decoration: bare, this test passed whatever the message said --
+    including the stdlib enum's, which echoes the value it rejected. PR #30's review measured
+    that.
     """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="error_category"):
         ToolResult.error(_wire("nonsense"), "x")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="error_category"):
         ToolResult("x", is_error=True, error_category=_wire("nonsense"))
+
+
+def test_the_refusal_names_the_field_and_the_valid_values_never_the_value() -> None:
+    """Both construction paths, because they used to give different messages.
+
+    `error()` coerced with `ErrorCategory(category)`, whose message interpolates the rejected
+    value; direct construction had a hand-written one that did not. A category can reach this
+    library out of a consumer's parsed input, so neither should echo it. Measured on PR #30's
+    first head: the `error()` line below failed with `'AKIA-not-a-category-0123456789' is not a
+    valid ErrorCategory`.
+    """
+    looks_like_a_key = "AKIA-not-a-category-0123456789"
+    builders: tuple[Callable[[], ToolResult], ...] = (
+        lambda: ToolResult.error(_wire(looks_like_a_key), "m"),
+        lambda: ToolResult("m", is_error=True, error_category=_wire(looks_like_a_key)),
+        lambda: ToolResult("m", is_error=True, error_category=cast(ErrorCategory, 3)),
+    )
+    for build in builders:
+        with pytest.raises(ValueError) as caught:
+            build()
+        message = str(caught.value)
+        assert looks_like_a_key not in message
+        assert "3 is not" not in message
+        assert "error_category" in message
+        # The valid values, and from the enum itself, so the message cannot drift off it.
+        for category in ErrorCategory:
+            assert category.value in message
 
 
 def test_a_category_that_is_not_even_a_string_is_refused() -> None:
@@ -205,6 +237,30 @@ def test_a_category_that_is_not_even_a_string_is_refused() -> None:
     """
     with pytest.raises(ValueError, match="error_category"):
         ToolResult("x", is_error=True, error_category=cast(ErrorCategory, 3))
+
+
+def test_a_string_subclass_is_handled_by_value_and_not_by_hashing() -> None:
+    """An unhashable `str` subclass must still get a `ValueError`, not a `TypeError`.
+
+    `_as_category` used to look `raw` up in a mapping, which hashes it. PR #30's review measured
+    the hole: `__hash__ = None` on a `str` subclass turned the refusal into a `TypeError`, which
+    is not what this function promises and not what callers catch. Matching by equality removes
+    the question, and this is what holds it removed.
+
+    The two halves are deliberate: an unhashable value that *is* a valid category is accepted, and
+    one that is not is refused the ordinary way.
+    """
+
+    class Unhashable(str):
+        __hash__ = None  # type: ignore[assignment]  # the point of the test
+
+    assert (
+        ToolResult.error(cast(ErrorCategory, Unhashable("transient")), "throttled").error_category
+        is ErrorCategory.TRANSIENT
+    )
+
+    with pytest.raises(ValueError, match="error_category"):
+        ToolResult("m", is_error=True, error_category=cast(ErrorCategory, Unhashable("nope")))
 
 
 def test_coercion_does_not_loosen_the_consistency_rules() -> None:

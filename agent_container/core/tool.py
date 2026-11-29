@@ -41,6 +41,38 @@ class ErrorCategory(StrEnum):
     INTERNAL = "internal"  # the tool broke; nothing the caller did, and no rule to explain
 
 
+_CATEGORY_BY_VALUE: Mapping[str, ErrorCategory] = {c.value: c for c in ErrorCategory}
+
+
+def _as_category(raw: object) -> ErrorCategory:
+    """`raw` as a member, or a `ValueError` naming the field and the valid values -- never `raw`.
+
+    Not `ErrorCategory(raw)` at the call site, which is the obvious spelling: the stdlib enum
+    interpolates the value it rejected (`'...' is not a valid ErrorCategory`), and a category can
+    reach this library out of a consumer's parsed input. A raise inside a tool already cannot
+    reach a model or a client as text -- the loop returns a fixed `internal` message and logs the
+    exception type only (`loop.py`), and `cli.py` prints the type -- so this is defence in depth
+    rather than a live leak. It is cheap, and this repo spent five rounds and six routes closing
+    one echo in `load_manifest`.
+
+    The valid values come from the enum, so the message cannot drift from the members.
+
+    Matched by equality rather than by looking `raw` up in the mapping: a `str` subclass may set
+    `__hash__ = None`, and a mapping lookup on it raises `TypeError` -- an exception this function
+    does not promise and `ToolResult`'s callers do not expect -- where it must raise `ValueError`.
+    Five members, so the cost is nothing. Equality is also what makes the wire value work at all:
+    a `StrEnum` member equals its own value.
+    """
+    if isinstance(raw, ErrorCategory):
+        return raw
+    for value, member in _CATEGORY_BY_VALUE.items():
+        if raw == value:
+            return member
+    raise ValueError(
+        "error_category must be an ErrorCategory, one of: " + ", ".join(_CATEGORY_BY_VALUE)
+    )
+
+
 class StagedChange(ABC):
     """A recorded write waiting for a person to approve it (Command).
 
@@ -93,13 +125,10 @@ class ToolResult:
         # declared type reads as dead code. The runtime values are what this guards.
         raw: object = self.error_category
         if raw is not None and not isinstance(raw, ErrorCategory):
-            if not isinstance(raw, str):
-                # Neither a member nor a wire value: there is nothing honest to coerce it to, and
-                # storing it would put a non-category where every reader expects one. The message
-                # names the field, never the value.
-                raise ValueError("error_category must be an ErrorCategory")
             # frozen=True, slots=True: this is the sanctioned way to normalise in __post_init__.
-            object.__setattr__(self, "error_category", ErrorCategory(raw))
+            # Anything that is neither a member nor a known wire value is refused rather than
+            # stored, so a non-category cannot sit where every reader expects one.
+            object.__setattr__(self, "error_category", _as_category(raw))
         if self.is_error and self.error_category is None:
             raise ValueError("an error result needs an error_category")
         if not self.is_error and (self.error_category is not None or self.is_retryable):
@@ -118,13 +147,17 @@ class ToolResult:
         retryable: bool | None = None,
     ) -> ToolResult:
         """A failed result. `retryable` defaults to True only for transient errors."""
-        # Coerced here as well as in `__post_init__`, because the default below is computed from
-        # the *parameter*, before the dataclass exists. The signature says `ErrorCategory`, and
-        # that stays the contract; this only stops an untyped caller's `"transient"` from
-        # defaulting to not-retryable, which is the wrong answer for a retryable error.
-        category = ErrorCategory(category)
+        # `==`, not `is`, and deliberately: the default is computed from the *parameter*, before
+        # the dataclass exists, and an untyped caller's `"transient"` is equal to the member
+        # without being it. `is` here is the whole of #11 -- `is_retryable=False` for an error
+        # that is in fact transient. Do not "tidy" this back.
+        #
+        # One coercion site, not two: `__post_init__` normalises what is *stored* a few lines
+        # below, so `error()` does not need to. Coercing here as well would also mean an
+        # unknown category raised the stdlib enum's message, which echoes the value, instead of
+        # `_as_category`'s, which does not.
         if retryable is None:
-            retryable = category is ErrorCategory.TRANSIENT
+            retryable = category == ErrorCategory.TRANSIENT
         return cls(message, is_error=True, error_category=category, is_retryable=retryable)
 
 
