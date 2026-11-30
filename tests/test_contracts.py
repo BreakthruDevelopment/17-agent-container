@@ -696,3 +696,205 @@ def test_the_contract_rejects_an_omitted_step_over_a_record_that_also_moves() ->
 
     with pytest.raises(AssertionError, match="does not render the record"):
         _OmittedStepThawedCase().test_applying_does_not_rewrite_the_approval_record()
+
+
+# -- The unshortened form (#36) -------------------------------------------------------------------
+# `full_description` is not on the `StagedChange` ABC, so the suite reads it opportunistically. The
+# witnesses below pin both halves of that: where it is offered, an unfrozen long form is rejected;
+# where it is not, or is not a string, a conformant implementation still passes. Without the first
+# the new check is decoration -- and `#34` measured that this exact mutation left app 17's own
+# suite green, so it is not hypothetical.
+
+
+class _LongFormArgs(BaseModel):
+    amount: int = 5000
+
+
+class _FrozenRecordBase(StagedChange):
+    """A conformant staged change: the record is rendered once and holds still.
+
+    The base for the witnesses below, so each differs from a passing implementation by exactly
+    the one thing it is meant to witness. `apply()` rewrites the amount, which the renderer
+    displays, so the stage-time calibration and the difference check are both satisfied and the
+    only thing left to fail is whatever the subclass breaks.
+    """
+
+    def __init__(self) -> None:
+        self.args = _LongFormArgs()
+        self.calls: list[str] = []
+        self._description = self.render()
+
+    def render(self) -> str:
+        """The record's own pipeline, over real state. Shared with the case as `recomposed`."""
+        return f'pay: Pay a supplier. (arguments: {{"amount":{self.args.amount}}})'
+
+    @property
+    def description(self) -> str:
+        return self._description
+
+    async def apply(self) -> None:
+        self.args.amount = 100
+        self.calls.append(f"amount={self.args.amount}")
+
+
+def _long_form_case(change: _FrozenRecordBase) -> StagedCase:
+    return StagedCase(
+        change,
+        lambda: change.calls,
+        approved_value="5000",
+        rewritten_value="100",
+        recomposed=change.render,
+    )
+
+
+class _ThawedLongForm(_FrozenRecordBase):
+    """#13's defect one property along: `description` frozen, `full_description` still live.
+
+    This is the mutation `#34` found guarded by nothing in app 17 -- `_description` captured at
+    construction, `full_description` left as a render of `self._args` -- and the whole suite
+    stayed green on it. `StagedChangeContract` is what apps 18, 19 and 20 run against their own
+    staged changes, so the same implementation in app 18 would have passed there too, which is
+    the gap `#36` exists to close.
+
+    Everything else here is deliberately correct, so the new check is the only thing that can
+    catch it: the record holds still, the rewrite is one both renderers display, and `apply()`
+    really reaches the tool.
+    """
+
+    @property
+    def full_description(self) -> str:
+        """Live, which is the defect. Frozen, this would return `self._description`."""
+        return self.render()
+
+
+class _ThawedLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_ThawedLongForm())
+
+
+class _NoLongForm(_FrozenRecordBase):
+    """Offers no `full_description` at all, which the ABC permits. Must pass, unchanged."""
+
+
+class _NoLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_NoLongForm())
+
+
+class _NonStringLongForm(_FrozenRecordBase):
+    """Offers `full_description`, but not as a string.
+
+    `_RedactedStaged` guards its own read with `isinstance(..., str)` and falls back to
+    `description`; the suite reads it the same way, so this must pass rather than crash on a
+    comparison. The guard is the kind this repo has twice found untested, so it has a witness.
+    """
+
+    @property
+    def full_description(self) -> int:
+        return 5000
+
+
+class _NonStringLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_NonStringLongForm())
+
+
+class _SummaryLongForm(_FrozenRecordBase):
+    """A frozen long form that never reports the argument the record displays.
+
+    Not a defect -- it does not move. But the suite cannot tell it from a live one, because a
+    live one would not have moved either: the rewritten argument is invisible to it. Round 3's
+    lesson (`_InvisibleFieldChange`) one property along. The premise says so instead of passing.
+    """
+
+    @property
+    def full_description(self) -> str:
+        return "pay: Pay a supplier."
+
+
+class _SummaryLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_SummaryLongForm())
+
+
+class _PresumptuousLongForm(_FrozenRecordBase):
+    """A frozen long form that already reports the value the applied call will receive.
+
+    The mirror of `_SummaryLongForm`, and of the record's own second premise: with the rewritten
+    value present from the start, a live long form reads the same before and after for that
+    substring, so the case cannot show the freeze either.
+    """
+
+    @property
+    def full_description(self) -> str:
+        return f'pay: Pay a supplier (clamped to 100). (arguments: {{"amount":{self.args.amount}}})'
+
+
+class _PresumptuousLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_PresumptuousLongForm())
+
+
+def test_the_contract_rejects_an_unshortened_record_that_moves() -> None:
+    """#36's witness. Provably unfrozen in the long form, and frozen everywhere else.
+
+    The two assertions before the `raises` are what make this red for the right reason: the
+    record itself holds still, so the suite's existing equality cannot be what fires, and the
+    long form provably moves. Without the first, a witness that thawed both would be caught by
+    the older check and this test would pass while the new one did nothing -- the defect
+    `_MisrenderedThawed`'s docstring records.
+    """
+    witness = _ThawedLongForm()
+    staged_record = witness.description
+    staged_long = witness.full_description
+    asyncio.run(witness.apply())
+
+    assert witness.description == staged_record, (
+        "this witness is supposed to be frozen in `description`, so that only the long-form "
+        "check can catch it"
+    )
+    assert witness.full_description != staged_long, (
+        "this witness is supposed to be unfrozen in `full_description`"
+    )
+
+    with pytest.raises(AssertionError, match="rewrote the unshortened record"):
+        _ThawedLongFormCase().test_applying_does_not_rewrite_the_approval_record()
+
+
+def test_the_contract_still_passes_a_change_that_offers_no_unshortened_form() -> None:
+    """The opportunistic half: the ABC promises only `description`, and that must stay enough."""
+    assert not hasattr(_NoLongForm(), "full_description"), (
+        "this witness is supposed to offer no long form at all"
+    )
+    _NoLongFormCase().test_applying_does_not_rewrite_the_approval_record()
+
+
+def test_the_contract_still_passes_a_change_whose_unshortened_form_is_not_a_string() -> None:
+    """The `isinstance` half of the guard, which otherwise has no killer."""
+    assert not isinstance(_NonStringLongForm().full_description, str), (
+        "this witness is supposed to offer a non-string long form"
+    )
+    _NonStringLongFormCase().test_applying_does_not_rewrite_the_approval_record()
+
+
+def test_the_contract_rejects_an_unshortened_form_that_cannot_show_the_freeze() -> None:
+    """Both premises, each proved to fire, and each on a change that is genuinely frozen.
+
+    So these witness that the suite refuses an undiscriminating case rather than that it catches
+    a defect -- the same standing as `_MisrenderedCase`.
+    """
+    summary = _SummaryLongForm()
+    staged = summary.full_description
+    asyncio.run(summary.apply())
+    assert summary.full_description == staged, "this witness is supposed to be frozen"
+
+    with pytest.raises(AssertionError, match="cannot show whether the long form is frozen"):
+        _SummaryLongFormCase().test_applying_does_not_rewrite_the_approval_record()
+
+    presumptuous = _PresumptuousLongForm()
+    assert "100" in presumptuous.full_description, (
+        "this witness is supposed to report the rewritten value at stage time"
+    )
+
+    with pytest.raises(AssertionError, match="already reports"):
+        _PresumptuousLongFormCase().test_applying_does_not_rewrite_the_approval_record()

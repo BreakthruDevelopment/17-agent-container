@@ -297,6 +297,18 @@ class StagedCase:
     pipeline, reading real state rather than literals."""
 
 
+def _long_form(change: StagedChange) -> str | None:
+    """`full_description`, if this implementation offers one as a string, else `None`.
+
+    Read exactly as `_RedactedStaged` reads it (`core/decorators.py`), so the suite accepts
+    whatever the library itself accepts and no more. `full_description` is **not** on the
+    `StagedChange` ABC, which promises only `description`, so an implementation that does not
+    offer it -- or offers something that is not a string -- is conformant and must keep passing.
+    """
+    value = getattr(change, "full_description", None)
+    return value if isinstance(value, str) else None
+
+
 class StagedChangeContract(ABC):
     """What every `StagedChange` must do: hold still.
 
@@ -332,6 +344,14 @@ class StagedChangeContract(ABC):
     field is empty, and `apply()` filling it moves `recomposed` without moving a live record. That
     case is far narrower than the five below and is a thin view over real state, so the advice at
     the end of this docstring does not catch it; it is stated here rather than claimed closed.
+
+    **The unshortened form is checked too, where it is offered.** `#13`'s defect is one property
+    wide: freezing `description` and leaving `full_description` a live view of the arguments left
+    this suite green, which is how that property stayed unguarded in app 17 itself until `#34`.
+    Since this suite is what apps 18, 19 and 20 run against their own staged changes, a dependent
+    whose implementation recomposes the long form on every read would have passed it while
+    carrying exactly the defect. The read is opportunistic (`_long_form`), because the ABC
+    promises only `description`.
 
     A fourth version checked that difference and nothing else, which let the difference arise for
     a reason unrelated to the rewrite. Five of six provably-unfrozen witnesses passed it: a
@@ -384,6 +404,28 @@ class StagedChangeContract(ABC):
             "applied call receives, so a live description would read the same as a frozen one",
         )
 
+        # The unshortened form, where this implementation offers one, read now so it can be
+        # compared after `apply()`. Its premises mirror the record's two above, and for the same
+        # reason: a long form that does not report the approved value, or already reports the
+        # rewritten one, cannot show whether it is frozen -- a live one would read the same
+        # either way. That is round 3's lesson (`_InvisibleFieldChange`) one property along, and
+        # it is said out loud rather than passed over, because a check that cannot fail reads as
+        # proof to three dependent apps.
+        long_at_approval = _long_form(case.change)
+        if long_at_approval is not None:
+            _require(
+                case.approved_value in long_at_approval,
+                f"the unshortened record {long_at_approval!r} does not report the approved "
+                f"value {case.approved_value!r}, so this case cannot show whether the long "
+                "form is frozen",
+            )
+            _require(
+                case.rewritten_value not in long_at_approval,
+                f"the unshortened record {long_at_approval!r} already reports "
+                f"{case.rewritten_value!r}, the value the applied call receives, so this case "
+                "cannot show whether the long form is frozen",
+            )
+
         # Calibration, before anything is applied: the case's own renderer must agree with the
         # record it is meant to re-render. Without this the difference asserted after `apply()`
         # can come from anywhere -- a timestamp, a read counter, a pipeline step the renderer
@@ -434,3 +476,17 @@ class StagedChangeContract(ABC):
             "applying the change rewrote the record of what was approved: "
             f"approved {shown_at_approval!r}, now reads {case.change.description!r}",
         )
+
+        # The same promise for the unshortened form. This rides on the work already done above
+        # rather than re-deriving it, and that is what keeps it from being vacuous: `recomposed`
+        # provably moved after `apply()`, and `description` is the *shortened* form of this one,
+        # so shortening can only hide a difference, never invent one. A long form that is a live
+        # view of the arguments therefore had to move too. No second renderer, and no second
+        # `apply()`, is needed to say so.
+        if long_at_approval is not None:
+            long_now = _long_form(case.change)
+            _require(
+                long_now == long_at_approval,
+                "applying the change rewrote the unshortened record of what was approved: "
+                f"approved {long_at_approval!r}, now reads {long_now!r}",
+            )
