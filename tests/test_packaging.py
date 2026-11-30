@@ -37,11 +37,12 @@ the lock -- that is `17-agent-container#16`, Codex's, and not fixed here. Only
 `uv lock --locked` catches it, and CI does not run it.
 
 CI's build step additionally compares the built wheel's metadata with `__version__`.
-With a static `[project].version` under hatchling that metadata is a *derived copy* of
-the same literal rather than an independent fifth site, so it cannot be red while this
-file is green; it guards a change to how the version is derived (`dynamic`, a hatch
-hook, two wheels in `dist/`) and is kept for that, not as a second opinion on the
-literals.
+With `[project].version` static under hatchling -- the derivation as it stands today --
+that metadata is a *derived copy* of the same literal rather than an independent fifth
+site, so as things are it cannot be red while this file is green. What it guards is a
+change to that derivation: `dynamic = ["version"]`, or a hatch version hook, either of
+which can make the wheel disagree with the literal while this file stays green. It is
+kept for that, not as a second opinion on the literals.
 """
 
 from __future__ import annotations

@@ -47,12 +47,16 @@ jobs:
           /tmp/wheel-check/bin/python -P -c "import agent_container, agent_container.core"
           # Not an independent declaration site: `[project].version` is static under hatchling, so
           # this metadata is a derived COPY of the same literal `tests/test_packaging.py` checks,
-          # and it cannot be red while that test is green. It guards a change to how the version is
-          # DERIVED -- `dynamic`, a hatch hook, a stale second wheel left in `dist/` -- and that is
+          # and with that derivation it cannot be red while that test is green. What it guards is a
+          # change TO the derivation -- `dynamic = ["version"]`, or a hatch version hook -- either of
+          # which can make the wheel disagree with the literal while the test stays green. That is
           # the only thing it is here for. Measured during review: a 0.2.0 wheel against a 0.1.0
           # source tree still reports 0.2.0/0.2.0 and exits 0.
           # Heredoc, quoted: a double-quoted `-c "..."` string would let a later edit containing a
-          # `$`, a backtick or a backslash be mangled by the shell before Python sees it.
+          # `$`, a backtick or a backslash be mangled by the shell before Python sees it. `-P` is
+          # load-bearing a second time here: a heredoc is read from stdin, and `python -` without
+          # `-P` puts the checkout root on sys.path exactly as `-c` does, which would test the
+          # source tree instead of the wheel. Measured both ways.
           /tmp/wheel-check/bin/python -P - <<'PY'
           import importlib.metadata as m, sys
 
