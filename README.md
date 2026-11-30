@@ -2,7 +2,7 @@
 
 > A consultancy that ships agents rebuilds the same loop, model call, tool contracts, retries, permissions and cost limits on every engagement. This library is that core, built once.
 
-**Show it:** `agent-container demo` on a recorded fixture. **Imported by:** apps 18, 19 and 20. **Package:** `agent_container` 0.1.0, git tag `v0.1.1`. Part of [30 apps in 30 days](https://github.com/BreakthruDevelopment/ai-dev-os).
+**Show it:** `agent-container demo` on a recorded fixture. **Imported by:** apps 18, 19 and 20. **Package:** `agent_container` 0.2.0, git tag `v0.1.1`. Part of [30 apps in 30 days](https://github.com/BreakthruDevelopment/ai-dev-os).
 
 ## What this app does
 
@@ -145,7 +145,7 @@ uv run agent-container demo --live --model global.anthropic.claude-sonnet-4-6 --
 
 `--message` rejects a blank message and any message over 8,000 characters. `--live` uses Bedrock. The model id comes from `--model`, or from `AGENT_CONTAINER_MODEL`, or from the manifest. The region comes from `--region`, or from `AWS_REGION`, or it is `us-east-2`. `--live` spends money and needs credentials. The recorded command above is the one to show.
 
-Apps 18, 19 and 20 depend on this package and pin a git tag. The latest tag is `v0.1.1`; this README describes `main`, which is ahead of it by the two changes that froze a staged change's description (#21, #22), so the file and line links above are `main`'s. A tag for them has not been cut. The version field in `pyproject.toml` is `0.1.0`.
+Apps 18, 19 and 20 depend on this package and pin a git tag. The latest tag is `v0.1.1`; this README describes `main`, which is ahead of it by the changes listed under "Unreleased" in [`CHANGELOG.md`](CHANGELOG.md), so the file and line links above are `main`'s. **No tag has been cut for this state**, so nothing in it reaches apps 18, 19 or 20 whatever they pin. The version `main` declares is the one in this README's header line above, and `tests/test_packaging.py` keeps that, `pyproject.toml` and `agent_container/__init__.py` in agreement -- so it is stated once per file and not repeated here, where nothing would catch it going stale. `CHANGELOG.md` records which tag actually contains what, because until this release the declared version could not tell two tags apart: `v0.1.1` shipped declaring `0.1.0`, as `v0.1.0` had.
 
 The [`Dockerfile`](Dockerfile) builds an image whose entrypoint is `agent-container` and whose default command is `demo`. No credentials are baked in. CI builds that image and runs the recorded demo inside it. The image is the packaging of this library. Apps 18, 19 and 20 import the package.
 
