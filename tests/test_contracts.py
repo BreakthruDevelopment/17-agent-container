@@ -23,7 +23,12 @@ from agent_container.core import (
     ToolContext,
     ToolResult,
 )
-from agent_container.core.decorators import Redacting, _RedactedStaged
+from agent_container.core.decorators import (
+    MAX_DESCRIPTION_CHARS,
+    Redacting,
+    _RedactedStaged,
+    limit_description,
+)
 from agent_container.testing import (
     ModelProviderContract,
     OverlapProbe,
@@ -817,24 +822,6 @@ class _SummaryLongFormCase(StagedChangeContract):
         return _long_form_case(_SummaryLongForm())
 
 
-class _PresumptuousLongForm(_FrozenRecordBase):
-    """A frozen long form that already reports the value the applied call will receive.
-
-    The mirror of `_SummaryLongForm`, and of the record's own second premise: with the rewritten
-    value present from the start, a live long form reads the same before and after for that
-    substring, so the case cannot show the freeze either.
-    """
-
-    @property
-    def full_description(self) -> str:
-        return f'pay: Pay a supplier (clamped to 100). (arguments: {{"amount":{self.args.amount}}})'
-
-
-class _PresumptuousLongFormCase(StagedChangeContract):
-    def make_change(self) -> StagedCase:
-        return _long_form_case(_PresumptuousLongForm())
-
-
 def test_the_contract_rejects_an_unshortened_record_that_moves() -> None:
     """#36's witness. Provably unfrozen in the long form, and frozen everywhere else.
 
@@ -878,23 +865,152 @@ def test_the_contract_still_passes_a_change_whose_unshortened_form_is_not_a_stri
 
 
 def test_the_contract_rejects_an_unshortened_form_that_cannot_show_the_freeze() -> None:
-    """Both premises, each proved to fire, and each on a change that is genuinely frozen.
+    """The one premise the long form has, on a change that is genuinely frozen.
 
-    So these witness that the suite refuses an undiscriminating case rather than that it catches
-    a defect -- the same standing as `_MisrenderedCase`.
+    So this witnesses that the suite refuses an undiscriminating case rather than that it catches
+    a defect -- the same standing as `_MisrenderedCase`. The two assertions pin that it is
+    undiscriminating for the stated reason and no other: the long form holds still, *and* it
+    never reports the approved value, which is why a live one would not have moved either.
     """
     summary = _SummaryLongForm()
     staged = summary.full_description
     asyncio.run(summary.apply())
     assert summary.full_description == staged, "this witness is supposed to be frozen"
+    assert "5000" not in summary.full_description, (
+        "this witness is supposed to omit the approved value, which is what makes it "
+        "undiscriminating"
+    )
 
     with pytest.raises(AssertionError, match="cannot show whether the long form is frozen"):
         _SummaryLongFormCase().test_applying_does_not_rewrite_the_approval_record()
 
-    presumptuous = _PresumptuousLongForm()
-    assert "100" in presumptuous.full_description, (
-        "this witness is supposed to report the rewritten value at stage time"
+
+class _ProsePolicyChange(StagedChange):
+    """Conformant and fully frozen, with policy prose that names the clamped value.
+
+    PR #37's review built this, and mirroring the record's *second* premise onto the long form
+    rejected it. It is the shape that premise could not be right about: `description` really is
+    `limit_description(full_description)`, both forms are rendered once at construction, and the
+    only thing unusual about it is a tail of policy prose mentioning `100` -- which sits **beyond
+    the display cap**, so the record's own premise cannot see it and the mirrored one was the
+    only thing that fired. It held still and was told it could not be shown to hold still.
+
+    Checked in as a positive case rather than left in the review, which is the shape of defect
+    this repo keeps finding: B3 was "verified during review" and had no case for two PRs (#24
+    item 3). `test_the_prose_witness_is_discriminating` pins that it still reaches past the cap,
+    so it cannot quietly stop witnessing if `MAX_DESCRIPTION_CHARS` moves.
+    """
+
+    def __init__(self) -> None:
+        self.args = _LongFormArgs()
+        self.calls: list[str] = []
+        self._full = self.render_full()
+        self._description = limit_description(self._full)
+
+    def render_full(self) -> str:
+        return (
+            f'pay: Pay a supplier. (arguments: {{"amount":{self.args.amount}}}) '
+            + "Policy. " * MAX_DESCRIPTION_CHARS
+            + "Payments over 100 need a second approver."
+        )
+
+    def render(self) -> str:
+        """The record's renderer: the long form, shortened. Shared with the case."""
+        return limit_description(self.render_full())
+
+    @property
+    def description(self) -> str:
+        return self._description
+
+    @property
+    def full_description(self) -> str:
+        return self._full
+
+    async def apply(self) -> None:
+        self.args.amount = 100
+        self.calls.append(f"amount={self.args.amount}")
+
+
+class _ProsePolicyCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        change = _ProsePolicyChange()
+        return StagedCase(
+            change,
+            lambda: change.calls,
+            approved_value="5000",
+            rewritten_value="100",
+            recomposed=change.render,
+        )
+
+
+def test_the_prose_witness_is_discriminating() -> None:
+    """Without this, the witness below could stop witnessing and still pass.
+
+    It only discriminates while the prose mentioning the rewritten value falls *outside* the
+    shortened record: inside it, the record's own premise fires and the long form's would be
+    redundant rather than wrong. The same drift `test_the_omitted_step_really_changes_the_record`
+    guards for `BITING_PATTERN`, and it reads the case's own `make_change()` for the same reason.
+    """
+    case = _ProsePolicyCase().make_change()
+    change = case.change
+    assert isinstance(change, _ProsePolicyChange)
+
+    assert "100" not in change.description, (
+        "the prose reaches inside the shortened record, so the record's own premise would fire "
+        "and this witness no longer isolates the long form's"
+    )
+    assert "100" in change.full_description, (
+        "the prose does not reach the long form at all, so there is nothing to witness"
+    )
+    assert change.description == limit_description(change.full_description), (
+        "this witness is supposed to be library-shaped: description == shorten(full_description)"
     )
 
-    with pytest.raises(AssertionError, match="already reports"):
-        _PresumptuousLongFormCase().test_applying_does_not_rewrite_the_approval_record()
+
+def test_the_contract_passes_a_frozen_long_form_whose_prose_names_the_rewritten_value() -> None:
+    """Mirroring the record's second premise onto the long form failed this. Measured both ways.
+
+    Proved frozen in both forms here, so a failure can only be the premise and not the change.
+    """
+    witness = _ProsePolicyChange()
+    staged_record, staged_long = witness.description, witness.full_description
+    asyncio.run(witness.apply())
+    assert witness.description == staged_record, "this witness is supposed to be frozen"
+    assert witness.full_description == staged_long, "this witness is supposed to be frozen"
+
+    _ProsePolicyCase().test_applying_does_not_rewrite_the_approval_record()
+    _ProsePolicyCase().test_reading_the_unshortened_form_twice_gives_the_same_answer()
+
+
+class _CountingLongForm(_FrozenRecordBase):
+    """A long form that differs on every read, for a reason of its own.
+
+    Without the read-twice check this failed the freeze check instead, reporting that `apply()`
+    rewrote the record -- the wrong cause, and one that sends a dependent reading its own
+    `apply()`. The same distinction `_InvisiblyRewritten` draws for `recomposed`.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    @property
+    def full_description(self) -> str:
+        self.reads += 1
+        return f"{self.render()} [read {self.reads}]"
+
+
+class _CountingLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_CountingLongForm())
+
+
+def test_the_contract_rejects_an_unshortened_form_that_moves_between_reads() -> None:
+    """Diagnosed as a long form that will not hold still, not as a rewrite by `apply()`."""
+    witness = _CountingLongForm()
+    assert witness.full_description != witness.full_description, (
+        "this witness is supposed to differ on every read"
+    )
+
+    with pytest.raises(AssertionError, match="full_description moved between reads"):
+        _CountingLongFormCase().test_reading_the_unshortened_form_twice_gives_the_same_answer()

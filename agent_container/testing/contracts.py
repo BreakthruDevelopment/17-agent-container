@@ -279,10 +279,20 @@ class StagedCase:
     """What the tool beneath actually received, in call order. Empty before `apply()`."""
 
     approved_value: str
-    """The argument as the staged record reports it -- must appear in `description`."""
+    """The argument as the staged record reports it -- must appear in `description`.
+
+    And in `full_description`, where the implementation offers one as a string. That is the one
+    place this suite asks more of a case than the `StagedChange` ABC promises, so it is stated
+    here as well as at the check: a long form that is a human summary rather than a longer view
+    of the same record cannot pass, and no choice of case fixes that. The read is opportunistic
+    about *presence* only."""
 
     rewritten_value: str
-    """The argument as the applied call receives it -- must not appear in `description`."""
+    """The argument as the applied call receives it -- must not appear in `description`.
+
+    `description` only, on purpose: the long form may mention this value (in policy prose, say)
+    and still be frozen, and the long-form assertion is a whole-string equality that does not
+    care. Mirroring this premise there rejected conformant changes; see the check."""
 
     recomposed: Callable[[], str]
     """What the record *would* read if it were rendered now, from the arguments as they stand.
@@ -304,6 +314,12 @@ def _long_form(change: StagedChange) -> str | None:
     whatever the library itself accepts and no more. `full_description` is **not** on the
     `StagedChange` ABC, which promises only `description`, so an implementation that does not
     offer it -- or offers something that is not a string -- is conformant and must keep passing.
+
+    Two things this read cannot distinguish, both inherited from `_RedactedStaged`'s and kept
+    deliberately so the suite accepts no more than the library does: a getter that raises
+    `AttributeError` from inside (a typo on a forwarded attribute, say) is indistinguishable from
+    one that was never defined, so such a change is treated as offering no long form. Any other
+    exception escapes as itself rather than as a contract failure.
     """
     value = getattr(change, "full_description", None)
     return value if isinstance(value, str) else None
@@ -345,13 +361,19 @@ class StagedChangeContract(ABC):
     case is far narrower than the five below and is a thin view over real state, so the advice at
     the end of this docstring does not catch it; it is stated here rather than claimed closed.
 
-    **The unshortened form is checked too, where it is offered.** `#13`'s defect is one property
-    wide: freezing `description` and leaving `full_description` a live view of the arguments left
-    this suite green, which is how that property stayed unguarded in app 17 itself until `#34`.
-    Since this suite is what apps 18, 19 and 20 run against their own staged changes, a dependent
-    whose implementation recomposes the long form on every read would have passed it while
-    carrying exactly the defect. The read is opportunistic (`_long_form`), because the ABC
-    promises only `description`.
+    **The unshortened form is checked too, where it is offered** -- narrowed, not closed. `#13`'s
+    defect is one property wide: freezing `description` and leaving `full_description` a live view
+    of the arguments left this suite green, which is how that property stayed unguarded in app 17
+    itself until `#34`. Since this suite is what apps 18, 19 and 20 run against their own staged
+    changes, a dependent whose implementation recomposed the long form on every read would have
+    passed while carrying exactly the defect. The read is opportunistic (`_long_form`), because
+    the ABC promises only `description`.
+
+    The same residual stated above applies to it, and is not closed by the equality: a long form
+    that is live over a field `apply()` does not touch, and carries the approved value as a
+    literal, does not move and so passes. The check proves that the long form did not move for
+    the rewrite this case performs, which is what `#13` was; it does not prove the property is
+    frozen in general.
 
     A fourth version checked that difference and nothing else, which let the difference arise for
     a reason unrelated to the rewrite. Five of six provably-unfrozen witnesses passed it: a
@@ -386,6 +408,25 @@ class StagedChangeContract(ABC):
         second = change.description
         _require(first == second, f"description moved between reads: {first!r} then {second!r}")
 
+    def test_reading_the_unshortened_form_twice_gives_the_same_answer(self) -> None:
+        """The long form's counterpart to the test above, where one is offered.
+
+        Its own test rather than a line in the freeze check, so a long form that differs on
+        every read -- a read counter, a timestamp -- is diagnosed as that rather than reported
+        as "applying the change rewrote" it, which is the wrong cause and sends a dependent
+        looking at `apply()`. Measured: without this, such a long form failed the freeze check
+        with `approved '... [read 1]', now reads '... [read 2]'`.
+        """
+        change = self.make_change().change
+        first = _long_form(change)
+        if first is None:
+            return
+        second = _long_form(change)
+        _require(
+            first == second,
+            f"full_description moved between reads: {first!r} then {second!r}",
+        )
+
     def test_applying_does_not_rewrite_the_approval_record(self) -> None:
         case = self.make_change()
         _require(not case.applied(), "the probe reports a call before apply() was called")
@@ -405,12 +446,24 @@ class StagedChangeContract(ABC):
         )
 
         # The unshortened form, where this implementation offers one, read now so it can be
-        # compared after `apply()`. Its premises mirror the record's two above, and for the same
-        # reason: a long form that does not report the approved value, or already reports the
-        # rewritten one, cannot show whether it is frozen -- a live one would read the same
-        # either way. That is round 3's lesson (`_InvisibleFieldChange`) one property along, and
-        # it is said out loud rather than passed over, because a check that cannot fail reads as
-        # proof to three dependent apps.
+        # compared after `apply()`.
+        #
+        # One premise, not two. It mirrors only the *first* of the record's above: a long form
+        # that does not report the approved value cannot show whether it is frozen, because a
+        # live one would not have moved either -- round 3's lesson (`_InvisibleFieldChange`) one
+        # property along, said out loud rather than passed over, because a check that cannot
+        # fail reads as proof to three dependent apps.
+        #
+        # The record's *second* premise has no counterpart here, deliberately. Mirroring it was
+        # a false rejection: it is a substring test, which is what `description` needs because
+        # the assertion it guards is also about substrings, while the assertion below is a whole
+        # -string equality that a live long form cannot survive whatever substrings it already
+        # carried. Measured on a conformant, fully frozen change whose `description` really is
+        # `limit_description(full_description)` and whose policy prose mentions the clamped
+        # value *beyond* the display cap: the record's own premise cannot see it, so only the
+        # mirrored one fired, rejecting a change that holds still with a message saying it could
+        # not be shown to. Removing it caught nothing less -- the unfrozen witness is still
+        # caught, by the equality.
         long_at_approval = _long_form(case.change)
         if long_at_approval is not None:
             _require(
@@ -418,12 +471,6 @@ class StagedChangeContract(ABC):
                 f"the unshortened record {long_at_approval!r} does not report the approved "
                 f"value {case.approved_value!r}, so this case cannot show whether the long "
                 "form is frozen",
-            )
-            _require(
-                case.rewritten_value not in long_at_approval,
-                f"the unshortened record {long_at_approval!r} already reports "
-                f"{case.rewritten_value!r}, the value the applied call receives, so this case "
-                "cannot show whether the long form is frozen",
             )
 
         # Calibration, before anything is applied: the case's own renderer must agree with the
