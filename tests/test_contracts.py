@@ -910,7 +910,10 @@ class _ProsePolicyChange(StagedChange):
     def render_full(self) -> str:
         return (
             f'pay: Pay a supplier. (arguments: {{"amount":{self.args.amount}}}) '
-            + "Policy. " * MAX_DESCRIPTION_CHARS
+            # Derived from the cap so it cannot stop reaching past it, and no larger than it
+            # has to be: `_require`'s messages are eager f-strings, so 8x the cap was built on
+            # every long-form check whether it fired or not.
+            + "Policy. " * (MAX_DESCRIPTION_CHARS // 4 + 1)
             + "Payments over 100 need a second approver."
         )
 
