@@ -23,7 +23,12 @@ from agent_container.core import (
     ToolContext,
     ToolResult,
 )
-from agent_container.core.decorators import Redacting, _RedactedStaged
+from agent_container.core.decorators import (
+    MAX_DESCRIPTION_CHARS,
+    Redacting,
+    _RedactedStaged,
+    limit_description,
+)
 from agent_container.testing import (
     ModelProviderContract,
     OverlapProbe,
@@ -696,3 +701,319 @@ def test_the_contract_rejects_an_omitted_step_over_a_record_that_also_moves() ->
 
     with pytest.raises(AssertionError, match="does not render the record"):
         _OmittedStepThawedCase().test_applying_does_not_rewrite_the_approval_record()
+
+
+# -- The unshortened form (#36) -------------------------------------------------------------------
+# `full_description` is not on the `StagedChange` ABC, so the suite reads it opportunistically. The
+# witnesses below pin both halves of that: where it is offered, an unfrozen long form is rejected;
+# where it is not, or is not a string, a conformant implementation still passes. Without the first
+# the new check is decoration -- and `#34` measured that this exact mutation left app 17's own
+# suite green, so it is not hypothetical.
+
+
+class _LongFormArgs(BaseModel):
+    amount: int = 5000
+
+
+class _FrozenRecordBase(StagedChange):
+    """A conformant staged change: the record is rendered once and holds still.
+
+    The base for the witnesses below, so each differs from a passing implementation by exactly
+    the one thing it is meant to witness. `apply()` rewrites the amount, which the renderer
+    displays, so the stage-time calibration and the difference check are both satisfied and the
+    only thing left to fail is whatever the subclass breaks.
+    """
+
+    def __init__(self) -> None:
+        self.args = _LongFormArgs()
+        self.calls: list[str] = []
+        self._description = self.render()
+
+    def render(self) -> str:
+        """The record's own pipeline, over real state. Shared with the case as `recomposed`."""
+        return f'pay: Pay a supplier. (arguments: {{"amount":{self.args.amount}}})'
+
+    @property
+    def description(self) -> str:
+        return self._description
+
+    async def apply(self) -> None:
+        self.args.amount = 100
+        self.calls.append(f"amount={self.args.amount}")
+
+
+def _long_form_case(change: _FrozenRecordBase) -> StagedCase:
+    return StagedCase(
+        change,
+        lambda: change.calls,
+        approved_value="5000",
+        rewritten_value="100",
+        recomposed=change.render,
+    )
+
+
+class _ThawedLongForm(_FrozenRecordBase):
+    """#13's defect one property along: `description` frozen, `full_description` still live.
+
+    This is the mutation `#34` found guarded by nothing in app 17 -- `_description` captured at
+    construction, `full_description` left as a render of `self._args` -- and the whole suite
+    stayed green on it. `StagedChangeContract` is what apps 18, 19 and 20 run against their own
+    staged changes, so the same implementation in app 18 would have passed there too, which is
+    the gap `#36` exists to close.
+
+    Everything else here is deliberately correct, so the new check is the only thing that can
+    catch it: the record holds still, the rewrite is one both renderers display, and `apply()`
+    really reaches the tool.
+    """
+
+    @property
+    def full_description(self) -> str:
+        """Live, which is the defect. Frozen, this would return `self._description`."""
+        return self.render()
+
+
+class _ThawedLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_ThawedLongForm())
+
+
+class _NoLongForm(_FrozenRecordBase):
+    """Offers no `full_description` at all, which the ABC permits. Must pass, unchanged."""
+
+
+class _NoLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_NoLongForm())
+
+
+class _NonStringLongForm(_FrozenRecordBase):
+    """Offers `full_description`, but not as a string.
+
+    `_RedactedStaged` guards its own read with `isinstance(..., str)` and falls back to
+    `description`; the suite reads it the same way, so this must pass rather than crash on a
+    comparison. The guard is the kind this repo has twice found untested, so it has a witness.
+    """
+
+    @property
+    def full_description(self) -> int:
+        return 5000
+
+
+class _NonStringLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_NonStringLongForm())
+
+
+class _SummaryLongForm(_FrozenRecordBase):
+    """A frozen long form that never reports the argument the record displays.
+
+    Not a defect -- it does not move. But the suite cannot tell it from a live one, because a
+    live one would not have moved either: the rewritten argument is invisible to it. Round 3's
+    lesson (`_InvisibleFieldChange`) one property along. The premise says so instead of passing.
+    """
+
+    @property
+    def full_description(self) -> str:
+        return "pay: Pay a supplier."
+
+
+class _SummaryLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_SummaryLongForm())
+
+
+def test_the_contract_rejects_an_unshortened_record_that_moves() -> None:
+    """#36's witness. Provably unfrozen in the long form, and frozen everywhere else.
+
+    The two assertions before the `raises` are what make this red for the right reason: the
+    record itself holds still, so the suite's existing equality cannot be what fires, and the
+    long form provably moves. Without the first, a witness that thawed both would be caught by
+    the older check and this test would pass while the new one did nothing -- the defect
+    `_MisrenderedThawed`'s docstring records.
+    """
+    witness = _ThawedLongForm()
+    staged_record = witness.description
+    staged_long = witness.full_description
+    asyncio.run(witness.apply())
+
+    assert witness.description == staged_record, (
+        "this witness is supposed to be frozen in `description`, so that only the long-form "
+        "check can catch it"
+    )
+    assert witness.full_description != staged_long, (
+        "this witness is supposed to be unfrozen in `full_description`"
+    )
+
+    with pytest.raises(AssertionError, match="rewrote the unshortened record"):
+        _ThawedLongFormCase().test_applying_does_not_rewrite_the_approval_record()
+
+
+def test_the_contract_still_passes_a_change_that_offers_no_unshortened_form() -> None:
+    """The opportunistic half: the ABC promises only `description`, and that must stay enough."""
+    assert not hasattr(_NoLongForm(), "full_description"), (
+        "this witness is supposed to offer no long form at all"
+    )
+    _NoLongFormCase().test_applying_does_not_rewrite_the_approval_record()
+
+
+def test_the_contract_still_passes_a_change_whose_unshortened_form_is_not_a_string() -> None:
+    """The `isinstance` half of the guard, which otherwise has no killer."""
+    assert not isinstance(_NonStringLongForm().full_description, str), (
+        "this witness is supposed to offer a non-string long form"
+    )
+    _NonStringLongFormCase().test_applying_does_not_rewrite_the_approval_record()
+
+
+def test_the_contract_rejects_an_unshortened_form_that_cannot_show_the_freeze() -> None:
+    """The one premise the long form has, on a change that is genuinely frozen.
+
+    So this witnesses that the suite refuses an undiscriminating case rather than that it catches
+    a defect -- the same standing as `_MisrenderedCase`. The two assertions pin that it is
+    undiscriminating for the stated reason and no other: the long form holds still, *and* it
+    never reports the approved value, which is why a live one would not have moved either.
+    """
+    summary = _SummaryLongForm()
+    staged = summary.full_description
+    asyncio.run(summary.apply())
+    assert summary.full_description == staged, "this witness is supposed to be frozen"
+    assert "5000" not in summary.full_description, (
+        "this witness is supposed to omit the approved value, which is what makes it "
+        "undiscriminating"
+    )
+
+    with pytest.raises(AssertionError, match="cannot show whether the long form is frozen"):
+        _SummaryLongFormCase().test_applying_does_not_rewrite_the_approval_record()
+
+
+class _ProsePolicyChange(StagedChange):
+    """Conformant and fully frozen, with policy prose that names the clamped value.
+
+    PR #37's review built this, and mirroring the record's *second* premise onto the long form
+    rejected it. It is the shape that premise could not be right about: `description` really is
+    `limit_description(full_description)`, both forms are rendered once at construction, and the
+    only thing unusual about it is a tail of policy prose mentioning `100` -- which sits **beyond
+    the display cap**, so the record's own premise cannot see it and the mirrored one was the
+    only thing that fired. It held still and was told it could not be shown to hold still.
+
+    Checked in as a positive case rather than left in the review, which is the shape of defect
+    this repo keeps finding: B3 was "verified during review" and had no case for two PRs (#24
+    item 3). `test_the_prose_witness_is_discriminating` pins that it still reaches past the cap,
+    so it cannot quietly stop witnessing if `MAX_DESCRIPTION_CHARS` moves.
+    """
+
+    def __init__(self) -> None:
+        self.args = _LongFormArgs()
+        self.calls: list[str] = []
+        self._full = self.render_full()
+        self._description = limit_description(self._full)
+
+    def render_full(self) -> str:
+        return (
+            f'pay: Pay a supplier. (arguments: {{"amount":{self.args.amount}}}) '
+            # Derived from the cap so it cannot stop reaching past it, and no larger than it
+            # has to be: `_require`'s messages are eager f-strings, so 8x the cap was built on
+            # every long-form check whether it fired or not.
+            + "Policy. " * (MAX_DESCRIPTION_CHARS // 4 + 1)
+            + "Payments over 100 need a second approver."
+        )
+
+    def render(self) -> str:
+        """The record's renderer: the long form, shortened. Shared with the case."""
+        return limit_description(self.render_full())
+
+    @property
+    def description(self) -> str:
+        return self._description
+
+    @property
+    def full_description(self) -> str:
+        return self._full
+
+    async def apply(self) -> None:
+        self.args.amount = 100
+        self.calls.append(f"amount={self.args.amount}")
+
+
+class _ProsePolicyCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        change = _ProsePolicyChange()
+        return StagedCase(
+            change,
+            lambda: change.calls,
+            approved_value="5000",
+            rewritten_value="100",
+            recomposed=change.render,
+        )
+
+
+def test_the_prose_witness_is_discriminating() -> None:
+    """Without this, the witness below could stop witnessing and still pass.
+
+    It only discriminates while the prose mentioning the rewritten value falls *outside* the
+    shortened record: inside it, the record's own premise fires and the long form's would be
+    redundant rather than wrong. The same drift `test_the_omitted_step_really_changes_the_record`
+    guards for `BITING_PATTERN`, and it reads the case's own `make_change()` for the same reason.
+    """
+    case = _ProsePolicyCase().make_change()
+    change = case.change
+    assert isinstance(change, _ProsePolicyChange)
+
+    assert "100" not in change.description, (
+        "the prose reaches inside the shortened record, so the record's own premise would fire "
+        "and this witness no longer isolates the long form's"
+    )
+    assert "100" in change.full_description, (
+        "the prose does not reach the long form at all, so there is nothing to witness"
+    )
+    assert change.description == limit_description(change.full_description), (
+        "this witness is supposed to be library-shaped: description == shorten(full_description)"
+    )
+
+
+def test_the_contract_passes_a_frozen_long_form_whose_prose_names_the_rewritten_value() -> None:
+    """Mirroring the record's second premise onto the long form failed this. Measured both ways.
+
+    Proved frozen in both forms here, so a failure can only be the premise and not the change.
+    """
+    witness = _ProsePolicyChange()
+    staged_record, staged_long = witness.description, witness.full_description
+    asyncio.run(witness.apply())
+    assert witness.description == staged_record, "this witness is supposed to be frozen"
+    assert witness.full_description == staged_long, "this witness is supposed to be frozen"
+
+    _ProsePolicyCase().test_applying_does_not_rewrite_the_approval_record()
+    _ProsePolicyCase().test_reading_the_unshortened_form_twice_gives_the_same_answer()
+
+
+class _CountingLongForm(_FrozenRecordBase):
+    """A long form that differs on every read, for a reason of its own.
+
+    Without the read-twice check this failed the freeze check instead, reporting that `apply()`
+    rewrote the record -- the wrong cause, and one that sends a dependent reading its own
+    `apply()`. The same distinction `_InvisiblyRewritten` draws for `recomposed`.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    @property
+    def full_description(self) -> str:
+        self.reads += 1
+        return f"{self.render()} [read {self.reads}]"
+
+
+class _CountingLongFormCase(StagedChangeContract):
+    def make_change(self) -> StagedCase:
+        return _long_form_case(_CountingLongForm())
+
+
+def test_the_contract_rejects_an_unshortened_form_that_moves_between_reads() -> None:
+    """Diagnosed as a long form that will not hold still, not as a rewrite by `apply()`."""
+    witness = _CountingLongForm()
+    assert witness.full_description != witness.full_description, (
+        "this witness is supposed to differ on every read"
+    )
+
+    with pytest.raises(AssertionError, match="full_description moved between reads"):
+        _CountingLongFormCase().test_reading_the_unshortened_form_twice_gives_the_same_answer()
