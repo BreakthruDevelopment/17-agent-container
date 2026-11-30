@@ -57,10 +57,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 README = REPO_ROOT / "README.md"
 
-# `**Package:** `agent_container` 0.2.0, git tag ...` -- the README's header line states the
+# `**Package:** `agent_container` X.Y.Z, git tag ...` -- the README's header line states the
 # version in prose, which made it a declaration site nothing checked. PR #38 shipped a bump
-# that left it reading `0.1.0`, and the review caught it there rather than a consumer
-# catching it later.
+# that left it reading the old value, and the review caught it there rather than a consumer
+# catching it later. `X.Y.Z` deliberately, not a real version: a comment illustrating a text
+# format is the one place in this file that must not carry a number of its own.
 README_VERSION = re.compile(r"`agent_container`\s+(\d+\.\d+\.\d+)")
 
 
@@ -99,4 +100,35 @@ def test_the_readme_quotes_the_declared_version() -> None:
     assert set(found) == {__version__}, (
         f"README.md quotes version(s) {sorted(set(found))} but the library declares "
         f"{__version__!r}. Update README.md:5 in the same commit as the bump."
+    )
+
+
+def test_the_readme_states_the_version_only_where_it_is_guarded() -> None:
+    r"""Once per file, and checked rather than asserted in prose.
+
+    `test_the_readme_quotes_the_declared_version` proves the guarded occurrence is right; it
+    says nothing about an *unguarded* one elsewhere in the file. That gap is not theoretical:
+    PR #38's first fix updated `README.md:148`'s copy of the version instead of removing it,
+    which left the file correct and the next bump a repeat of the finding it was fixing, with
+    a green suite.
+
+    So: every occurrence of the declared version anywhere in `README.md` must be one of the
+    occurrences `README_VERSION` matches. Spans, not counts -- two different single
+    occurrences would otherwise compare equal.
+
+    This cannot fire on the historical versions at `:148` (`v0.1.1`, `0.1.0`), which must
+    stay put while `__version__` moves: only text equal to the *current* declared version is
+    considered. That is what makes the property checkable without forcing the history to
+    track, which is why the guarded pattern stays anchored to `` `agent_container` X.Y.Z ``
+    rather than matching every `\d+\.\d+\.\d+`.
+    """
+    text = README.read_text(encoding="utf-8")
+    everywhere = {m.span() for m in re.finditer(re.escape(__version__), text)}
+    guarded = {m.span(1) for m in README_VERSION.finditer(text)}
+    unguarded = everywhere - guarded
+    assert not unguarded, (
+        f"README.md states the declared version {__version__!r} at "
+        f"{sorted(unguarded)} outside the guarded "
+        "`` `agent_container` X.Y.Z `` form, so those copies will go stale at the next bump "
+        "without anything catching it. State it once, in the header line, and refer to that."
     )

@@ -11,9 +11,9 @@ move deliberately.
 
 ## Unreleased — declares `0.2.0`, not yet tagged
 
-<!-- This heading's version is hand-edited at release time and is deliberately outside
-     `tests/test_packaging.py`'s guard: a changelog records what each release declared,
-     including past ones, so it cannot be made to track `__version__`. -->
+<!-- This section's version numbers are hand-edited at release time and are deliberately
+     outside `tests/test_packaging.py`'s guard: a changelog records what each release
+     declared, including past ones, so it cannot be made to track `__version__`. -->
 
 Nine commits past `v0.1.1`. **No tag exists for this state**: tag creation is blocked by
 policy in the scheduled environment that prepared this, so the version is bumped here and
@@ -41,8 +41,12 @@ judgement is recorded rather than assumed: see `17-agent-container#27`.
   construction, so `"transient"` off the wire is the member and not a look-alike string.
   `is_retryable` is then derived from the member, which is the consumer-visible change
   above. Unknown values raise. **The only change to the library's API behaviour in this
-  release** -- `#31` changes what the demo prints, and `#21`/`#25`/`#28` change what a staged
-  description reads after `apply()`, but none of those is reachable through `ToolContext`.
+  release.** Two others change behaviour without being API: `#21` and `#25` change what a
+  staged description reads after `apply()`, neither reachable through `ToolContext`, and
+  `#31` changes what the demo prints, which is not library API at all. `#28` and `#35` are
+  tests only; `#37` edits `agent_container/testing/contracts.py`, which ships -- consumers
+  import it to run the shared contract suite -- but it tightens what that suite checks
+  rather than changing runtime behaviour.
 - `#37`, `#35` — `StagedChangeContract` carries the `full_description` freeze, with the
   mutation that kills it checked in.
 - `#31` — the demo's stop-reason tally compares `LoopEventKind` with `==`, not `is`.
