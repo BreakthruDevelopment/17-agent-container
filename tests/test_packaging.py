@@ -28,20 +28,39 @@ tag is cut. Reverting both to `0.1.0` -- `main`'s exact state -- leaves this fil
 because that tree is self-consistent and only the tag disagrees with it.
 `actions/checkout@v5` fetches no tags, so no test here can close that; bumping before a
 tag is a release step, recorded in `CHANGELOG.md` and tracked by
-`17-agent-container#27`. The third declaration site, the built wheel's own metadata --
-which is what a consumer actually resolves -- is checked in CI's build step, against the
-wheel rather than against an editable install whose metadata can be stale for reasons
-that are not defects.
+`17-agent-container#27`.
+
+It also does not guard `uv.lock`, which records the project's own version as a fourth
+copy. With `pyproject.toml` and `__version__` bumped and the lock left behind, this file
+stays green and so does CI, because CI runs `uv sync --frozen`, which does not validate
+the lock -- that is `17-agent-container#16`, Codex's, and not fixed here. Only
+`uv lock --locked` catches it, and CI does not run it.
+
+CI's build step additionally compares the built wheel's metadata with `__version__`.
+With a static `[project].version` under hatchling that metadata is a *derived copy* of
+the same literal rather than an independent fifth site, so it cannot be red while this
+file is green; it guards a change to how the version is derived (`dynamic`, a hatch
+hook, two wheels in `dist/`) and is kept for that, not as a second opinion on the
+literals.
 """
 
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
 from agent_container import __version__
 
-PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PYPROJECT = REPO_ROOT / "pyproject.toml"
+README = REPO_ROOT / "README.md"
+
+# `**Package:** `agent_container` 0.2.0, git tag ...` -- the README's header line states the
+# version in prose, which made it a declaration site nothing checked. PR #38 shipped a bump
+# that left it reading `0.1.0`, and the review caught it there rather than a consumer
+# catching it later.
+README_VERSION = re.compile(r"`agent_container`\s+(\d+\.\d+\.\d+)")
 
 
 def _declared_in_pyproject() -> str:
@@ -60,4 +79,23 @@ def test_pyproject_and_dunder_version_agree() -> None:
     assert __version__ == _declared_in_pyproject(), (
         "pyproject.toml's [project].version and agent_container.__version__ disagree: "
         f"{_declared_in_pyproject()!r} vs {__version__!r}. Bump both, in one commit."
+    )
+
+
+def test_the_readme_quotes_the_declared_version() -> None:
+    """The README states the version in prose, so it is a declaration site too.
+
+    It is the site this PR's own review caught: the bump to `0.2.0` left `README.md:5`
+    reading `0.1.0` and line 148 asserting outright that `pyproject.toml` said `0.1.0`.
+    Prose is where a stale version survives longest, because nothing imports it.
+    """
+    found = README_VERSION.findall(README.read_text(encoding="utf-8"))
+    assert found, (
+        "README.md no longer states the package version in the form "
+        "`` `agent_container` X.Y.Z ``, so this guard has stopped guarding anything. "
+        "Restore the form or delete this test deliberately."
+    )
+    assert set(found) == {__version__}, (
+        f"README.md quotes version(s) {sorted(set(found))} but the library declares "
+        f"{__version__!r}. Update README.md:5 in the same commit as the bump."
     )

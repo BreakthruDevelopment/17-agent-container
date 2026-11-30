@@ -16,15 +16,27 @@ policy in the scheduled environment that prepared this, so the version is bumped
 the tag is left for whoever can cut one. Until then nothing in this section reaches apps
 18, 19 or 20, whatever they pin.
 
-**Minor bump, not a patch.** `b2d9ed1` (#30) normalises `ToolResult.error_category` to an
-`ErrorCategory` member at construction and raises `ValueError` for a value outside the
-enum. A consumer that previously stored an unrecognised wire string now gets an exception,
-which is consumer-visible behaviour, so the rule above makes it `0.2.0`. That judgement is
-recorded rather than assumed: see `17-agent-container#27`.
+**Minor bump, not a patch.** `b2d9ed1` (#30) changes behaviour on a *valid* wire value,
+measured against `v0.1.1`:
+
+```
+ToolResult.error("transient", "x")
+  v0.1.1:  is_retryable=False   error_category='transient'      (a plain string)
+  main:    is_retryable=True    error_category=ErrorCategory.TRANSIENT
+```
+
+`"transient"` is a declared member of `ErrorCategory`, so this is good input, not a
+contract violation — and a consumer wrapping a tool in `Retrying` now retries a call it
+previously abandoned. That is squarely the rule above, so `0.2.0`. (The same commit also
+raises `ValueError` for a value *outside* the enum, which only affects input that already
+violated the declared type; it is the weaker half of the argument.) `StrEnum` means
+`error_category == "transient"` still holds either way, so nothing else moves. The
+judgement is recorded rather than assumed: see `17-agent-container#27`.
 
 - `#30` — `ToolResult.error_category` is normalised to an `ErrorCategory` member at
   construction, so `"transient"` off the wire is the member and not a look-alike string.
-  Unknown values raise. **The one consumer-visible change in this release.**
+  `is_retryable` is then derived from the member, which is the consumer-visible change
+  above. Unknown values raise. **The one behaviour change in this release.**
 - `#37`, `#35` — `StagedChangeContract` carries the `full_description` freeze, with the
   mutation that kills it checked in.
 - `#31` — the demo's stop-reason tally compares `LoopEventKind` with `==`, not `is`.
