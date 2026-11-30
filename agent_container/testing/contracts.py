@@ -462,9 +462,13 @@ class StagedChangeContract(ABC):
         #
         # The record's *second* premise has no counterpart here, deliberately. Mirroring it was
         # a false rejection: it is a substring test, which is what `description` needs because
-        # the assertion it guards is also about substrings, while the assertion below is a whole
-        # -string equality that a live long form cannot survive whatever substrings it already
-        # carried. Measured on a conformant, fully frozen change whose `description` really is
+        # the assertion it guards is also about substrings, while the assertion below is a
+        # whole-string equality, which no substring the long form already carried can help a
+        # live one survive -- under the same assumption that assertion states for itself, that
+        # `description` is this string shortened. Where that holds, the mirror adds nothing;
+        # where it does not, neither premise was going to establish liveness anyway.
+        #
+        # Measured on a conformant, fully frozen change whose `description` really is
         # `limit_description(full_description)` and whose policy prose mentions the clamped
         # value *beyond* the display cap: the record's own premise cannot see it, so only the
         # mirrored one fired, rejecting a change that holds still with a message saying it could
@@ -475,9 +479,10 @@ class StagedChangeContract(ABC):
         # live ones: a long form live over a field `apply()` does not touch, mentioning the
         # rewritten value in prose, was refused with the mirror and passes without it. That is
         # not a detection lost. The mirror refused that case and the frozen prose case with
-        # equal confidence, so what it reported was never liveness, and every case it refused
-        # sits inside the residual this class's docstring names: a long form live over an
-        # untouched field is exactly that residual, mirror or no mirror.
+        # equal confidence, so what it reported was never liveness. Every *live* case it
+        # refused sits inside the residual this class's docstring names -- a long form live over
+        # an untouched field is exactly that residual, mirror or no mirror -- and the rest of
+        # what it refused, the frozen prose case among them, was simply conformant.
         long_at_approval = _long_form(case.change)
         if long_at_approval is not None:
             _require(
