@@ -45,6 +45,17 @@ jobs:
           # -P: without it `python -c` puts the checkout root on sys.path and this imports the
           # SOURCE tree, so it passes whatever the wheel contains. Measured: a gutted wheel passed.
           /tmp/wheel-check/bin/python -P -c "import agent_container, agent_container.core"
+          # The third place the version is declared, and the only one a consumer resolves: the
+          # built wheel's own metadata. `tests/test_packaging.py` keeps pyproject.toml and
+          # `__version__` in step with each other but cannot see the wheel, and asserting this
+          # against the editable install instead would go red whenever that install is merely
+          # stale. Against the wheel it is deterministic.
+          /tmp/wheel-check/bin/python -P -c "
+          import importlib.metadata as m, agent_container, sys
+          built, declared = m.version('agent-container'), agent_container.__version__
+          sys.exit(0) if built == declared else sys.exit(
+              f'the built wheel reports {built!r} but the library declares {declared!r}'
+          )"
       - name: Smoke test (CLI on recorded replies)
         run: |
           # Data on stdout (JSON-lines events), prose on stderr. The exit code is the CLI's own verdict.

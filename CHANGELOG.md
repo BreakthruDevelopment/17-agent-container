@@ -1,0 +1,64 @@
+# Changelog
+
+Apps 18, 19 and 20 pin this library by git tag, so this file records what each tag actually
+contains. The version the library *declares* (`[project].version` in `pyproject.toml` and
+`__version__` in `agent_container/__init__.py`) is what an installed `agent-container`
+reports, and `tests/test_packaging.py` keeps those two and the built metadata in agreement.
+
+Versioning, per the spec's "Versioning and pinning": `0.x`, pinned by tag in each
+consumer's `pyproject.toml`, and **a breaking change bumps the minor version** so consumers
+move deliberately.
+
+## Unreleased — declares `0.2.0`, not yet tagged
+
+Nine commits past `v0.1.1`. **No tag exists for this state**: tag creation is blocked by
+policy in the scheduled environment that prepared this, so the version is bumped here and
+the tag is left for whoever can cut one. Until then nothing in this section reaches apps
+18, 19 or 20, whatever they pin.
+
+**Minor bump, not a patch.** `b2d9ed1` (#30) normalises `ToolResult.error_category` to an
+`ErrorCategory` member at construction and raises `ValueError` for a value outside the
+enum. A consumer that previously stored an unrecognised wire string now gets an exception,
+which is consumer-visible behaviour, so the rule above makes it `0.2.0`. That judgement is
+recorded rather than assumed: see `17-agent-container#27`.
+
+- `#30` — `ToolResult.error_category` is normalised to an `ErrorCategory` member at
+  construction, so `"transient"` off the wire is the member and not a look-alike string.
+  Unknown values raise. **The one consumer-visible change in this release.**
+- `#37`, `#35` — `StagedChangeContract` carries the `full_description` freeze, with the
+  mutation that kills it checked in.
+- `#31` — the demo's stop-reason tally compares `LoopEventKind` with `==`, not `is`.
+- `#28`, `#25` — the gate's own shortening step is frozen at staging, and the B3 witness is
+  checked in.
+- `#23` — README.
+- `#22` — `StagedChangeContract` calibrated, and what it cannot check corrected.
+- `#21` — `_RedactedStaged`'s redaction and shortening steps frozen at staging.
+
+## `v0.1.1` — `8b3d030` — declares `0.1.0`
+
+Pinned by `20-discovery-workbench`.
+
+- `#19` — **the approval record survives `apply()`.** `ToolCallChange`'s description is
+  frozen at construction instead of recomposed on read, so an interceptor's `before` hook
+  beneath the gate can no longer rewrite the audit text to agree with what ran (described
+  5000, ran 100, record afterwards read 100). This is the one live defect fixed between the
+  two tags.
+- `#17` — slice 17.6: the `agent-container demo` CLI and the CI smoke test.
+- `#15` — the review gate re-runs when Codex edits its state comment.
+
+**It declares `0.1.0`, the same as the tag before it.** The two literals were not bumped
+when this was tagged, so an installed copy is indistinguishable from `v0.1.0` — which is
+exactly what `tests/test_packaging.py` now guards against recurring.
+
+## `v0.1.0` — `9955f1f` — declares `0.1.0`
+
+Pinned by `18-procure-to-pay` and `19-enablement-kit`. **Predates `#19`**, so neither app
+has the approval-record freeze; `17-agent-container#27` tracks moving those pins.
+
+- `#14` — slice 17.5: event bus, agent builder, YAML manifest, JSON-lines logger.
+- `#12` — slice 17.4: decorators, interceptor chain, permission gate, staged changes,
+  per-turn output cap, `Budget.child()`.
+- `#10` — slice 17.3: Bedrock provider, stop-reason branches, reply recorder, model-call
+  limiter, resumable transcript.
+- `#9` — slice 17.2: core contracts and the agent loop.
+- `#8` — slice 17.1: Python scaffolding and CI.

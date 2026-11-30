@@ -9,7 +9,7 @@ from typing import Any, cast
 
 import pytest
 
-from agent_container import __version__, cli
+from agent_container import cli
 from agent_container import demo as demo_module
 from agent_container.core import bedrock as bedrock_module
 from agent_container.core.builder import AgentBuilder
@@ -48,10 +48,6 @@ def _stub_live(
 
     monkeypatch.setattr(bedrock_module, "make_client", fake_make_client)
     return client, seen
-
-
-def test_version() -> None:
-    assert __version__ == "0.1.0"
 
 
 def test_demo_runs_on_replay(capsys: pytest.CaptureFixture[str]) -> None:
