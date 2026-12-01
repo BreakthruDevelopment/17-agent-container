@@ -90,15 +90,40 @@ def _unguarded_spans(text: str, version: str) -> set[tuple[int, int]]:
     bare match caught and it did not. The two halves kill different things and each needed
     its own case: `(?<!\d)` rejects `19.9.9`, `(?<!\d\.)` rejects `1.9.9.9`, and dropping
     the latter left every test in this file green until that shape was added to the case
-    below. A `v` prefix stays matchable, which `\b` does not allow;
-    `test_a_real_unguarded_copy_is_still_found_including_the_tag_form` pins that, and whether a
-    tag line *should* be guarded is held open at `17-agent-container#41`.
+    below.
+
+    The third lookbehind, `(?<!v)`, rejects a **tag reference**: `17-agent-container#41`. A tag
+    name and a declared version are different facts in this repo -- `v0.1.1` shipped declaring
+    `0.1.0`, as `v0.1.0` had -- so ``The latest tag is `v0.2.0``` is a true statement about
+    which tag exists, not a copy of what the library declares. It stays true while
+    `__version__` moves, exactly as `README.md:148`'s history does, which is the same reason
+    the guarded pattern is anchored rather than matching every `\d+\.\d+\.\d+`.
+
+    Without it the guard fired precisely when the statement was most true: nothing fires today
+    only because the README states `v0.1.1` while `0.2.0` is declared, and cutting the tag
+    `#27` wants at the declared version and writing it down turned the suite red (measured, by
+    appending one line to the README). At the *next* bump the same line would go quiet again on
+    its own, the firing having never outlived the agreement it objected to.
+
+    What this costs, stated rather than discovered later: a genuine stale copy written with a
+    `v` prefix now escapes. That is the trade `#41` names, and it is taken because this file
+    cannot distinguish the two facts from the declared version alone -- it never knows which
+    tag exists, so it cannot check a tag claim, only decline to misread one. Nothing checks
+    that the README's tag lines name tags that exist; `#41` records that as the gap this leaves
+    rather than one it closes. The alternative #41 weighed -- a second anchored pattern for the
+    tag form, whose spans count as guarded -- was declined because the README writes tags in at
+    least two shapes already (``git tag `v0.1.1``` at `:5`, ``The latest tag is `v0.1.1``` at
+    `:148`), so an anchor would guard one phrasing and silently miss the other.
+
+    Scope, deliberately one branch and not two: a capital `V0.2.0` is still reported. This repo
+    writes lowercase tags, and a second branch would need a second killer to stop it going
+    vacuous, which is the cost this file pays for every lookaround it adds.
 
     Split out of the test so each part of the boundary has a killer, and so the "still detects
     something" direction is checked at all: a boundary this narrow could otherwise stop
     detecting anything and stay green, which is this repo's recurring defect.
     """
-    pattern = re.compile(rf"(?<!\d)(?<!\d\.){re.escape(version)}(?!\d|\.\d)")
+    pattern = re.compile(rf"(?<!\d)(?<!\d\.)(?<!v){re.escape(version)}(?!\d|\.\d)")
     everywhere = {m.span() for m in pattern.finditer(text)}
     guarded = {m.span(1) for m in README_VERSION.finditer(text)}
     return everywhere - guarded
@@ -205,25 +230,52 @@ def test_a_copy_at_the_end_of_a_sentence_is_still_found() -> None:
     assert _unguarded_spans(text, "9.9.9") == {(at, at + len("9.9.9"))}
 
 
-def test_a_real_unguarded_copy_is_still_found_including_the_tag_form() -> None:
-    r"""The other direction, so the boundary cannot go quietly vacuous.
+def test_a_real_unguarded_copy_is_found_but_a_tag_reference_is_not() -> None:
+    r"""`#41`: the two directions in one test, because either alone can go vacuous.
 
     Spans, not counts, as `test_the_readme_states_the_version_only_where_it_is_guarded`
     does: two different single occurrences would otherwise compare equal.
 
-    The tag form is here because the **left** half has to keep matching it -- `\b` does not,
-    and dropping it would narrow the guard beyond what `#39` asked for. It is *not* a claim
-    that a tag reference is a stale copy: a tag states which tag exists, which this repo's
-    own history makes a different fact from what the library declares (`v0.1.1` shipped
-    declaring `0.1.0`). The consequence is that a truthful ``git tag `v9.9.9``` line reads as
-    unguarded while `9.9.9` is declared, here and on `main` alike. `17-agent-container#41`
-    holds that question; this test pins today's answer so it cannot move by accident.
+    **Both halves are load-bearing, and they fail to opposite mutations** -- which is why they
+    are not two tests. The bare copy is the "still detects something" direction: a boundary
+    this narrow could otherwise stop detecting anything and stay green, which is this repo's
+    recurring defect. The tag reference is the killer for `(?<!v)`: dropping that lookbehind
+    reports `(50, 55)` here and leaves every *other* test in this file green, which is exactly
+    how `(?<!\d\.)` went unkilled until `1.9.9.9` was added.
+
+    The assertion flipped at `#41`. Before it, a tag line read as an unguarded copy -- stated
+    at the time as a known consequence rather than a claim that it was right, with this test
+    pinning the behaviour so it could not move by accident. `#41` is it moving deliberately:
+    see `_unguarded_spans`'s docstring for why a tag name is not a declaration site, and what
+    excluding it costs.
     """
     bare = "**Package:** `agent_container` 9.9.9\n\nInstall 9.9.9 from the wheel.\n"
     tagged = "**Package:** `agent_container` 9.9.9\n\nPinned at `v9.9.9`.\n"
-    at_bare, at_tagged = bare.rindex("9.9.9"), tagged.rindex("9.9.9")
+    at_bare = bare.rindex("9.9.9")
     assert _unguarded_spans(bare, "9.9.9") == {(at_bare, at_bare + 5)}
-    assert _unguarded_spans(tagged, "9.9.9") == {(at_tagged, at_tagged + 5)}
+    assert _unguarded_spans(tagged, "9.9.9") == set()
+
+
+def test_the_readme_survives_a_truthful_tag_line_at_the_declared_version() -> None:
+    r"""`#41` end to end, against the real `README.md` rather than a fixture.
+
+    This is the scenario the issue was filed from: `#27` wants a tag cut at the declared
+    version, and writing that down truthfully turned
+    `test_the_readme_states_the_version_only_where_it_is_guarded` red. The guard tests above
+    work on synthetic text with a deliberately unreal `9.9.9`, so none of them would notice if
+    the real README grew a shape they do not model.
+
+    Paired, for the same reason as the test above: the bare half proves the real README is
+    still being read and still being checked, so this cannot pass by reading nothing. Appending
+    the declared version without a `v` must still be reported, at the span it was appended to.
+    """
+    readme = README.read_text(encoding="utf-8")
+    tagged = f"{readme}The latest tag is `v{__version__}`.\n"
+    bare = f"{readme}The latest tag is {__version__}.\n"
+    at_bare = bare.rindex(__version__)
+
+    assert _unguarded_spans(tagged, __version__) == set()
+    assert _unguarded_spans(bare, __version__) == {(at_bare, at_bare + len(__version__))}
 
 
 def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> None:
