@@ -3,7 +3,8 @@
 Apps 18, 19 and 20 pin this library by git tag, so this file records what each tag actually
 contains. The version the library *declares* (`[project].version` in `pyproject.toml` and
 `__version__` in `agent_container/__init__.py`) is what an installed `agent-container`
-reports, and `tests/test_packaging.py` keeps those two and the built metadata in agreement.
+reports. `tests/test_packaging.py` keeps those two literals and the README's quoted copy in
+agreement; CI's build step is what compares the built wheel's metadata with `__version__`.
 
 Versioning, per the spec's "Versioning and pinning": `0.x`, pinned by tag in each
 consumer's `pyproject.toml`, and **a breaking change bumps the minor version** so consumers
@@ -60,6 +61,9 @@ judgement is recorded rather than assumed: see `17-agent-container#27`.
   tag exports `ModelProviderContract`, `OverlapProbe` and `ToolContract` only), and none
   of the three imports `agent_container.testing` on its `main` today. What they will
   notice on the bump is `#30`'s `is_retryable` flip above.
+- `#40` — this file says what the `#37` suite tightening costs a dependent and what it does
+  not, and the packaging guard stops reading a longer number as a copy of the declared
+  version.
 - `#38` — the declared version tracks the release: `0.2.0` in both `pyproject.toml` and
   `agent_container.__version__`, with `tests/test_packaging.py` holding those two literals
   and the README's quoted copy in agreement, and CI's build step comparing the built

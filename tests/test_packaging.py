@@ -1,9 +1,11 @@
 """The version the library declares, and the one guard that can catch it drifting.
 
-`v0.1.1` was tagged at `8b3d030` and ships `__version__ = "0.1.0"`, as does every commit
-since: the two hand-maintained literals -- `[project].version` in `pyproject.toml` and
-`__version__` in `agent_container/__init__.py` -- were never bumped, so an installed
-`agent-container` reports `0.1.0` whether it was resolved from `v0.1.0` or `v0.1.1`.
+`v0.1.1` was tagged at `8b3d030` and ships `__version__ = "0.1.0"`, as did every commit up
+to `#38`, which bumped both literals to `0.2.0` and added this file: until then the two
+hand-maintained literals -- `[project].version` in `pyproject.toml` and `__version__` in
+`agent_container/__init__.py` -- had never been bumped, so an installed `agent-container`
+reports `0.1.0` whether it was resolved from `v0.1.0` or `v0.1.1`. Both published tags are
+still in that state and nothing can change that; the guard below is about the next one.
 
 That is the question `17-agent-container#27` exists to answer. Apps 18 and 19 pin `v0.1.0`,
 which predates the approval-record freeze (`#13`/PR #19); app 20 pins `v0.1.1`, which
@@ -69,27 +71,33 @@ def _unguarded_spans(text: str, version: str) -> set[tuple[int, int]]:
     r"""Where `text` states `version` outside the guarded `README_VERSION` form.
 
     The declared version is matched as a whole version, not as a substring: a README
-    mentioning `10.2.0` or `0.2.01` while the library declares `0.2.0` would otherwise be
+    mentioning `19.9.9` or `9.9.99` while the library declares `9.9.9` would otherwise be
     reported as an unguarded copy of it (`17-agent-container#39`, item 4).
 
-    The boundary is deliberately asymmetric, and neither half is `\b`.
+    The boundary is deliberately asymmetric, and no part of it is `\b`.
 
-    To the left, `(?<![\d.])` rejects a longer number (`10.2.0`, `40.2.0`) while leaving a
-    `v` prefix matchable, so this keeps what the bare `re.escape` match did with `v0.2.0`
-    rather than quietly narrowing the guard; `\b` suppresses that form. Whether a tag line
-    *should* be guarded is a separate question, not settled here: `17-agent-container#41`.
-
-    To the right, `(?!\d|\.\d)` rejects a longer number (`0.2.01`, `0.2.0.1`) but **not a
-    sentence-ending full stop**. `(?![\d.])` there reads `declares 0.2.0.` as a continuing
-    version and skips a copy the bare match caught -- a guard weaker than the one it
-    replaced. PR #40's review and Codex each measured that independently;
+    To the right, `(?!\d|\.\d)` rejects a longer number (`9.9.99`, `9.9.9.1`) but **not a
+    sentence-ending full stop**. `(?![\d.])` there reads `declares 9.9.9.` as a continuing
+    version and skips a copy the bare `re.escape` match caught -- a guard weaker than the one
+    it replaced. PR #40's review and Codex each measured that independently;
     `test_a_copy_at_the_end_of_a_sentence_is_still_found` is its regression guard.
 
-    Split out of the test so each half has a killer, and so the "still detects something"
-    direction is checked at all: a boundary this narrow could otherwise stop detecting
-    anything and stay green, which is this repo's recurring defect.
+    To the left, the pair `(?<!\d)(?<!\d\.)` rejects a longer number (`19.9.9`, `1.9.9.9`,
+    `2026.9.9.9`) while still matching a version that merely *abuts* a dot which is not part
+    of a number: `0.1.1..9.9.9` is a commit range, and a copy inside one is still a copy. A
+    single `(?<![\d.])` loses that -- measured in PR #40's second review as the one shape the
+    bare match caught and it did not. The two halves kill different things and each needed
+    its own case: `(?<!\d)` rejects `19.9.9`, `(?<!\d\.)` rejects `1.9.9.9`, and dropping
+    the latter left every test in this file green until that shape was added to the case
+    below. A `v` prefix stays matchable, which `\b` does not allow;
+    `test_a_real_unguarded_copy_is_still_found_including_the_tag_form` pins that, and whether a
+    tag line *should* be guarded is held open at `17-agent-container#41`.
+
+    Split out of the test so each part of the boundary has a killer, and so the "still detects
+    something" direction is checked at all: a boundary this narrow could otherwise stop
+    detecting anything and stay green, which is this repo's recurring defect.
     """
-    pattern = re.compile(rf"(?<![\d.]){re.escape(version)}(?!\d|\.\d)")
+    pattern = re.compile(rf"(?<!\d)(?<!\d\.){re.escape(version)}(?!\d|\.\d)")
     everywhere = {m.span() for m in pattern.finditer(text)}
     guarded = {m.span(1) for m in README_VERSION.finditer(text)}
     return everywhere - guarded
@@ -162,15 +170,21 @@ def test_the_readme_states_the_version_only_where_it_is_guarded() -> None:
 
 
 def test_a_longer_number_containing_the_declared_version_is_not_a_copy_of_it() -> None:
-    """`#39` item 4's false positive, and the killer for both halves of the boundary.
+    r"""`#39` item 4's false positive, and the killer for three of the four lookarounds.
 
-    `19.9.9`, `9.9.99`, `99.9.9` and `9.9.9.1` contain `9.9.9` and are not statements of it.
-    Removing either lookaround makes this red.
+    `19.9.9`, `1.9.9.9`, `2026.9.9.9`, `9.9.99`, `99.9.9` and `9.9.9.1` contain `9.9.9` and
+    are not statements of it. One shape per lookaround, because a shorter list left
+    `(?<!\d\.)` with no killer at all -- measured: dropping it kept all seven tests in this
+    file green until `1.9.9.9` and `2026.9.9.9` were added here. `1.9.9.9` kills it; `19.9.9`
+    kills `(?<!\d)`; `9.9.99` and `9.9.9.1` kill `(?!\d|\.\d)`.
 
-    The version here is deliberately not the declared one: these three tests are about the
+    The version here is deliberately not the declared one: these four tests are about the
     boundary, not about this release, and a hardcoded `0.2.0` would read as if it were.
     """
-    text = "**Package:** `agent_container` 9.9.9\n\nSee also 19.9.9, 9.9.99, 99.9.9 and 9.9.9.1.\n"
+    text = (
+        "**Package:** `agent_container` 9.9.9\n\n"
+        "See also 19.9.9, 1.9.9.9, 2026.9.9.9, 9.9.99, 99.9.9 and 9.9.9.1.\n"
+    )
     assert _unguarded_spans(text, "9.9.9") == set()
 
 
@@ -205,3 +219,17 @@ def test_a_real_unguarded_copy_is_still_found_including_the_tag_form() -> None:
     at_bare, at_tagged = bare.rindex("9.9.9"), tagged.rindex("9.9.9")
     assert _unguarded_spans(bare, "9.9.9") == {(at_bare, at_bare + 5)}
     assert _unguarded_spans(tagged, "9.9.9") == {(at_tagged, at_tagged + 5)}
+
+
+def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> None:
+    r"""The killer for the left pair, both halves, each in one direction.
+
+    A commit range puts a dot immediately before a version without making it part of a longer
+    number, and a copy inside one is still a copy -- `(?<![\d.])` alone skips it, which is the
+    one shape PR #40's second review found the bare `re.escape` match catching and this check
+    not. The second half, `(?<!\d\.)`, is what keeps `1.9.9.9` and `2026.9.9.9` out; dropping
+    it reddens the longer-number test instead.
+    """
+    text = "**Package:** `agent_container` 9.9.9\n\nSee the range 0.1.1..9.9.9 for that.\n"
+    at = text.rindex("9.9.9")
+    assert _unguarded_spans(text, "9.9.9") == {(at, at + len("9.9.9"))}
