@@ -48,18 +48,24 @@ judgement is recorded rather than assumed: see `17-agent-container#27`.
   private `_StopReasons` and the tally it prints, not the agent API). `#28` and `#35` are
   tests only; `#37` edits `agent_container/testing/contracts.py`, which ships -- consumers
   import it to run the shared contract suite -- but it tightens what that suite checks
-  rather than changing runtime behaviour. **That tightening is the one thing in this
-  release a dependent must act on**, even though no runtime behaviour moves: apps 18, 19
-  and 20 run `StagedChangeContract` against *their own* `StagedChange`, so an
-  implementation that freezes `description` and leaves `full_description` a live view of
-  the arguments **newly fails a suite it previously passed**. Measured with
-  `contracts.py` reverted to `v0.1.1`: the checked-in witness
-  `test_the_contract_rejects_an_unshortened_record_that_moves` reports `DID NOT RAISE`,
-  so that implementation really was told it conformed. Budget for a red suite on the
-  bump, not just a version number.
-- `#38` — the declared version tracks the release (`0.2.0` in `pyproject.toml` and
-  `agent_container.__version__`), and `tests/test_packaging.py` guards the two literals,
-  the README's quoted copy and the built wheel's metadata against drifting apart again.
+  rather than changing runtime behaviour -- with one consequence worth stating, because
+  `StagedChangeContract` is the suite a dependent runs against **its own**
+  `StagedChange`: an implementation that freezes `description` and leaves
+  `full_description` a live view of the arguments **passed that suite before `#37` and
+  fails it after**. Measured with `contracts.py` reverted to `v0.1.1`, the checked-in
+  witness `test_the_contract_rejects_an_unshortened_record_that_moves` reports `DID NOT
+  RAISE`, so such an implementation really was told it conformed. **That is a red suite
+  waiting for an adopter, not for apps 18, 19 and 20 as they stand**: the suite does not
+  exist at `v0.1.0`, which 18 and 19 pin (`agent_container/testing/__init__.py` at that
+  tag exports `ModelProviderContract`, `OverlapProbe` and `ToolContract` only), and none
+  of the three imports `agent_container.testing` on its `main` today. What they will
+  notice on the bump is `#30`'s `is_retryable` flip above.
+- `#38` — the declared version tracks the release: `0.2.0` in both `pyproject.toml` and
+  `agent_container.__version__`, with `tests/test_packaging.py` holding those two literals
+  and the README's quoted copy in agreement, and CI's build step comparing the built
+  wheel's metadata against `__version__` (`.github/workflows/ci.yml`, not the test file --
+  under today's static `[project].version` that metadata is a derived copy, as the test
+  file's own docstring says).
 - `#37`, `#35` — `StagedChangeContract` carries the `full_description` freeze, with the
   mutation that kills it checked in.
 - `#31` — the demo's stop-reason tally compares `LoopEventKind` with `==`, not `is`.

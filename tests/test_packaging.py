@@ -72,17 +72,24 @@ def _unguarded_spans(text: str, version: str) -> set[tuple[int, int]]:
     mentioning `10.2.0` or `0.2.01` while the library declares `0.2.0` would otherwise be
     reported as an unguarded copy of it (`17-agent-container#39`, item 4).
 
-    The boundary is a lookaround over digits and dots, **not** `\b` on both sides, which was
-    the shape the issue suggested. Measured: `\b` also suppresses `v0.2.0`, and a tag-form
-    copy of the *current* version is exactly the stale copy this check exists to catch --
-    `README.md:148` states past versions in that form. `(?<![\d.])` excludes a longer number
-    to the left while leaving a `v` prefix matchable; `(?![\d.])` does the same to the right.
+    The boundary is deliberately asymmetric, and neither half is `\b`.
 
-    Split out of the test so both directions have a killer: a longer number that merely
-    contains the declared version is not a copy, and a real copy is still found. Without
-    them a boundary this narrow could stop detecting anything and stay green.
+    To the left, `(?<![\d.])` rejects a longer number (`10.2.0`, `40.2.0`) while leaving a
+    `v` prefix matchable, so this keeps what the bare `re.escape` match did with `v0.2.0`
+    rather than quietly narrowing the guard; `\b` suppresses that form. Whether a tag line
+    *should* be guarded is a separate question, not settled here: `17-agent-container#41`.
+
+    To the right, `(?!\d|\.\d)` rejects a longer number (`0.2.01`, `0.2.0.1`) but **not a
+    sentence-ending full stop**. `(?![\d.])` there reads `declares 0.2.0.` as a continuing
+    version and skips a copy the bare match caught -- a guard weaker than the one it
+    replaced. PR #40's review and Codex each measured that independently;
+    `test_a_copy_at_the_end_of_a_sentence_is_still_found` is its regression guard.
+
+    Split out of the test so each half has a killer, and so the "still detects something"
+    direction is checked at all: a boundary this narrow could otherwise stop detecting
+    anything and stay green, which is this repo's recurring defect.
     """
-    pattern = re.compile(rf"(?<![\d.]){re.escape(version)}(?![\d.])")
+    pattern = re.compile(rf"(?<![\d.]){re.escape(version)}(?!\d|\.\d)")
     everywhere = {m.span() for m in pattern.finditer(text)}
     guarded = {m.span(1) for m in README_VERSION.finditer(text)}
     return everywhere - guarded
@@ -155,24 +162,46 @@ def test_the_readme_states_the_version_only_where_it_is_guarded() -> None:
 
 
 def test_a_longer_number_containing_the_declared_version_is_not_a_copy_of_it() -> None:
-    """The killer for the boundary: `#39` item 4's false positive.
+    """`#39` item 4's false positive, and the killer for both halves of the boundary.
 
-    `10.2.0` and `0.2.01` contain `0.2.0` as a substring and are not statements of it.
-    Removing either lookaround makes this test red.
+    `19.9.9`, `9.9.99`, `99.9.9` and `9.9.9.1` contain `9.9.9` and are not statements of it.
+    Removing either lookaround makes this red.
+
+    The version here is deliberately not the declared one: these three tests are about the
+    boundary, not about this release, and a hardcoded `0.2.0` would read as if it were.
     """
-    text = "**Package:** `agent_container` 0.2.0\n\nSee also 10.2.0, 0.2.01 and 40.2.0.\n"
-    assert _unguarded_spans(text, "0.2.0") == set()
+    text = "**Package:** `agent_container` 9.9.9\n\nSee also 19.9.9, 9.9.99, 99.9.9 and 9.9.9.1.\n"
+    assert _unguarded_spans(text, "9.9.9") == set()
+
+
+def test_a_copy_at_the_end_of_a_sentence_is_still_found() -> None:
+    r"""The regression guard for the right half of the boundary.
+
+    A full stop is punctuation, not the start of a longer version. `(?![\d.])` in place of
+    `(?!\d|\.\d)` makes this red -- and made the guard weaker than the bare `re.escape`
+    match it replaced, which is the defect PR #40's review and Codex both found.
+    """
+    text = "**Package:** `agent_container` 9.9.9\n\nThe library declares 9.9.9.\n"
+    at = text.rindex("9.9.9.")
+    assert _unguarded_spans(text, "9.9.9") == {(at, at + len("9.9.9"))}
 
 
 def test_a_real_unguarded_copy_is_still_found_including_the_tag_form() -> None:
     r"""The other direction, so the boundary cannot go quietly vacuous.
 
-    Two shapes that must stay caught: a bare copy in prose, and the same version written as
-    a git tag. The tag form is why this uses lookarounds rather than `\b`, which suppresses
-    it -- and a tag-form copy of the current version goes stale at the next bump exactly like
-    a bare one.
+    Spans, not counts, as `test_the_readme_states_the_version_only_where_it_is_guarded`
+    does: two different single occurrences would otherwise compare equal.
+
+    The tag form is here because the **left** half has to keep matching it -- `\b` does not,
+    and dropping it would narrow the guard beyond what `#39` asked for. It is *not* a claim
+    that a tag reference is a stale copy: a tag states which tag exists, which this repo's
+    own history makes a different fact from what the library declares (`v0.1.1` shipped
+    declaring `0.1.0`). The consequence is that a truthful ``git tag `v9.9.9``` line reads as
+    unguarded while `9.9.9` is declared, here and on `main` alike. `17-agent-container#41`
+    holds that question; this test pins today's answer so it cannot move by accident.
     """
-    bare = "**Package:** `agent_container` 0.2.0\n\nInstall 0.2.0 from the wheel.\n"
-    tagged = "**Package:** `agent_container` 0.2.0\n\nPinned at `v0.2.0`.\n"
-    assert len(_unguarded_spans(bare, "0.2.0")) == 1
-    assert len(_unguarded_spans(tagged, "0.2.0")) == 1
+    bare = "**Package:** `agent_container` 9.9.9\n\nInstall 9.9.9 from the wheel.\n"
+    tagged = "**Package:** `agent_container` 9.9.9\n\nPinned at `v9.9.9`.\n"
+    at_bare, at_tagged = bare.rindex("9.9.9"), tagged.rindex("9.9.9")
+    assert _unguarded_spans(bare, "9.9.9") == {(at_bare, at_bare + 5)}
+    assert _unguarded_spans(tagged, "9.9.9") == {(at_tagged, at_tagged + 5)}
