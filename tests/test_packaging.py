@@ -115,9 +115,15 @@ def _unguarded_spans(text: str, version: str) -> set[tuple[int, int]]:
     least two shapes already (``git tag `v0.1.1``` at `:5`, ``The latest tag is `v0.1.1``` at
     `:148`), so an anchor would guard one phrasing and silently miss the other.
 
-    Scope, deliberately one branch and not two: a capital `V0.2.0` is still reported. This repo
-    writes lowercase tags, and a second branch would need a second killer to stop it going
-    vacuous, which is the cost this file pays for every lookaround it adds.
+    Its exact extent, measured rather than described, and pinned by
+    `test_the_tag_exclusion_is_only_a_lowercase_v`: a capital `V9.9.9` is still reported, and a
+    version abutting any word that *ends* in `v` -- `dev9.9.9`, `rev9.9.9` -- is **not**, because
+    the lookbehind reads one character and cannot see whether that `v` stands alone. The second
+    of those is wider than a tag prefix and is the real price of spelling this as one character;
+    it is listed here because `#45`'s review measured it and nothing in the file had said it.
+    `(?<![A-Za-z])` would narrow it, and `#41`'s successor can: this stays one branch with one
+    killer rather than growing branches no fixture kills, which is the trade this file makes for
+    every lookaround it has.
 
     Split out of the test so each part of the boundary has a killer, and so the "still detects
     something" direction is checked at all: a boundary this narrow could otherwise stop
@@ -239,9 +245,19 @@ def test_a_real_unguarded_copy_is_found_but_a_tag_reference_is_not() -> None:
     **Both halves are load-bearing, and they fail to opposite mutations** -- which is why they
     are not two tests. The bare copy is the "still detects something" direction: a boundary
     this narrow could otherwise stop detecting anything and stay green, which is this repo's
-    recurring defect. The tag reference is the killer for `(?<!v)`: dropping that lookbehind
-    reports `(50, 55)` here and leaves every *other* test in this file green, which is exactly
-    how `(?<!\d\.)` went unkilled until `1.9.9.9` was added.
+    recurring defect. The tag reference is a killer for `(?<!v)`: dropping that lookbehind
+    reports `(50, 55)` here. Measured at this head, that mutation gives **3 failed, 6 passed**
+    in this file: this test, `test_the_readme_survives_a_truthful_tag_line_at_the_declared_version`
+    and `test_the_tag_exclusion_is_only_a_lowercase_v` -- the three `#45` adds -- with the other
+    six green.
+
+    Two earlier drafts of this sentence were wrong, in the same direction, and both are recorded
+    because the lesson is cheaper than the next person re-deriving it: the first claimed *every*
+    other test stayed green while its own sibling went red (`#45`'s review measured it); the
+    second said "the two added in `#45`" and went stale within the hour, when the review's own
+    finding added a third. A sentence counting its neighbours is a sentence that rots when a
+    neighbour arrives -- which is `#44`'s subject, in `#44`'s file. The count above is the
+    measured one; a reader who distrusts it should re-run the mutation rather than believe it.
 
     The assertion flipped at `#41`. Before it, a tag line read as an unguarded copy -- stated
     at the time as a known consequence rather than a claim that it was right, with this test
@@ -265,17 +281,60 @@ def test_the_readme_survives_a_truthful_tag_line_at_the_declared_version() -> No
     work on synthetic text with a deliberately unreal `9.9.9`, so none of them would notice if
     the real README grew a shape they do not model.
 
-    Paired, for the same reason as the test above: the bare half proves the real README is
-    still being read and still being checked, so this cannot pass by reading nothing. Appending
-    the declared version without a `v` must still be reported, at the span it was appended to.
+    Three assertions, and the first is not ceremony. `#45`'s review measured that **the bare
+    half does not prove the real file was read**: `at_bare` is derived from the same string, so
+    substituting `readme = ""` left this test green. What the bare half pins is that the guard
+    still reports an unguarded non-`v` copy *at the right span*; what pins the file is the
+    header-line assertion, which goes red the moment `README.md` stops stating the version in
+    the guarded form -- the one shape this whole test is parasitic on.
+
+    The tagged half is sensitive to the real file too (any unguarded copy already in
+    `README.md` makes it red), but only by accident of the file being clean today, which is not
+    something to rest a claim on.
     """
     readme = README.read_text(encoding="utf-8")
+    assert README_VERSION.search(readme) is not None, (
+        "README.md no longer states the version in the guarded form, so appending to it tests "
+        "nothing about the real file. `test_the_readme_quotes_the_declared_version` owns that "
+        "property; this is the assertion that stops *this* test passing vacuously."
+    )
+
     tagged = f"{readme}The latest tag is `v{__version__}`.\n"
     bare = f"{readme}The latest tag is {__version__}.\n"
     at_bare = bare.rindex(__version__)
 
     assert _unguarded_spans(tagged, __version__) == set()
     assert _unguarded_spans(bare, __version__) == {(at_bare, at_bare + len(__version__))}
+
+
+def test_the_tag_exclusion_is_only_a_lowercase_v() -> None:
+    r"""`(?<!v)`'s extent, pinned -- `#45`'s review found three claims about it nothing killed.
+
+    Every lookaround in this file has a killer, because one without a killer is free to widen
+    silently; `(?<!\d\.)` is the precedent (it had none until `1.9.9.9` was added, and dropping
+    it kept every test green). This is `(?<!v)`'s, and it also recovers a direction the rename
+    in `#45` lost: on `main` the old tagged assertion killed any letter-class lookbehind, and
+    after the flip nothing did -- `(?<![A-Za-z])`, `(?<![vV])` and `(?<!\w)` each left the file
+    green.
+
+    Both directions, so neither half can go vacuous:
+
+    - a **capital** `V9.9.9` is still reported. Broadening to `(?<![vV])` or any letter class
+      makes this half red, which is the killer that was missing.
+    - **`dev9.9.9` is not** reported, and that is the honest cost rather than the intent: the
+      lookbehind reads one character, so it cannot tell a standalone tag prefix from the last
+      letter of a word. Narrowing it would fix that and needs its own killers; `#41` took the
+      one-character form knowingly. If this half ever goes red because someone narrowed the
+      lookbehind, that is an improvement -- delete this assertion and say so in the docstring,
+      rather than widening the regex back to keep it green.
+    """
+    header = "**Package:** `agent_container` 9.9.9\n\n"
+    capital = f"{header}Pinned at `V9.9.9`.\n"
+    word_ending_in_v = f"{header}Install dev9.9.9 now.\n"
+    at_capital = capital.rindex("9.9.9")
+
+    assert _unguarded_spans(capital, "9.9.9") == {(at_capital, at_capital + 5)}
+    assert _unguarded_spans(word_ending_in_v, "9.9.9") == set()
 
 
 def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> None:
