@@ -92,7 +92,8 @@ def _unguarded_spans(text: str, version: str) -> set[tuple[int, int]]:
     the latter left every test in this file green until that shape was added to the case
     below.
 
-    The third lookbehind, `(?<!v)`, rejects a **tag reference**: `17-agent-container#41`. A tag
+    The third lookbehind, `(?<!(?<![A-Za-z])v)`, rejects a **tag reference**:
+    `17-agent-container#41`. A tag
     name and a declared version are different facts in this repo -- `v0.1.1` shipped declaring
     `0.1.0`, as `v0.1.0` had -- so ``The latest tag is `v0.2.0``` is a true statement about
     which tag exists, not a copy of what the library declares. It stays true while
@@ -106,7 +107,8 @@ def _unguarded_spans(text: str, version: str) -> set[tuple[int, int]]:
     its own, the firing having never outlived the agreement it objected to.
 
     It excludes a **standalone** `v`, not any `v`, which is what the nesting is for: the inner
-    `(?<![A-Za-z])` requires that the `v` itself start a word, so `v9.9.9` is a tag and
+    `(?<![A-Za-z])` requires that the `v` itself not be preceded by a letter -- letters only,
+    measured: `1v9.9.9` and `_v9.9.9` read as tags too -- so `v9.9.9` is a tag and
     `dev9.9.9` and `rev9.9.9` are not tags and are still reported. A bare `(?<!v)` reads one
     character and cannot tell those apart; it was this PR's first form, and `#45`'s review
     measuring that hole is why the nesting is here.
@@ -358,8 +360,22 @@ def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> 
       while `_unguarded_spans("git rev-list 9.9.9..HEAD", "9.9.9")` went from `{(13, 18)}` to
       `set()`.
     - **How many dots** (`..` / `...`): `#43`'s first review. `(?<!\.\.\.)` added to the
-      lookbehinds left all seven green -- `#42`'s hole mirrored one side over, because `..` is
-      a prefix of `...` on one side and not the other.
+      lookbehinds left all seven green. `17-agent-container#44` item 2: the cause first given
+      here -- that `..` is a prefix of `...` "on one side and not the other" -- was wrong, and
+      the relation is **symmetric**. Measured at this head, each mutation alone, listing the
+      fixtures that catch it:
+
+      | Added | Caught by |
+      | --- | --- |
+      | `(?<!\.\.)` left | all four with the version on the right |
+      | `(?<!\.\.\.)` left | `0.1.1...9.9.9`, `main...9.9.9` |
+      | `\.\.` to the right | all four with the version on the left |
+      | `\.\.\.` to the right | `9.9.9...0.1.1`, `9.9.9...main` |
+
+      So at **both** ends a three-dot fixture subsumes the two-dot mutation and a two-dot
+      fixture subsumes neither three-dot one -- the same way round on each side. What let
+      `(?<!\.\.\.)` survive `#42`'s head was which fixtures that head happened to add (two-dot
+      on each side), not prefix-hood having a side.
     - **What sits across the operator**, a version or a word (`main..9.9.9` / `9.9.9..HEAD`):
       `#43`'s second review. `(?!\d|\.+\d)`, a one-character edit, left all seven green and lost
       `git rev-list 9.9.9..0.1.1` -- a version-to-version range, which is this file's own
@@ -375,10 +391,16 @@ def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> 
     one again. The claim this docstring is allowed to make is that one, and no more -- the
     earlier headlines ("at both ends", "both dot counts") were each falsified by the next round.
 
-    `README.md` is the only file the guard reads and contains no commit range; the only tracked
-    matches for `git grep -nE "[0-9A-Za-z]\.\.[0-9A-Za-z]"` at `main` are in this file. So these
-    are the standard git idiom rather than a shape already present in the README. (That grep
-    sees the two-dot form only; the three-dot form matches nothing tracked at all.)
+    `README.md` is the only file the guard reads and contains no commit range in either form
+    (measured: zero matches for `[0-9A-Za-z]\.\.\.?[0-9A-Za-z]`); for both the two-dot and the
+    three-dot greps, the only tracked file that matches is this one. So these are the standard
+    git idiom rather than a shape already present in the README.
+
+    `17-agent-container#44` item 1: that last clause used to read "the three-dot form matches
+    nothing tracked at all", which was true of `main` at `70f6654` and false from `#43`, whose
+    four three-dot fixtures are checked in above -- a clause in this file falsified by the file
+    it is written in. Stated as a property of the README, which is what the paragraph is for,
+    rather than as a count of what the repo happens to contain.
     """
     header = "**Package:** `agent_container` 9.9.9\n\n"
     ranges = (
