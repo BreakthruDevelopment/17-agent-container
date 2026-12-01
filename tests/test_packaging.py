@@ -26,8 +26,8 @@ ways, see the PR.
 
 **What this file does not catch, stated rather than implied.** It cannot see git tags, so
 it cannot catch the actual historical mistake: both literals stale *together* while a new
-tag is cut. Reverting both to `0.1.0` -- `main`'s exact state -- leaves this file green,
-because that tree is self-consistent and only the tag disagrees with it.
+tag is cut. Reverting both to `0.1.0` -- the state of both published tags -- leaves this
+file green, because that tree is self-consistent and only the tag disagrees with it.
 `actions/checkout@v5` fetches no tags, so no test here can close that; bumping before a
 tag is a release step, recorded in `CHANGELOG.md` and tracked by
 `17-agent-container#27`.
@@ -170,13 +170,14 @@ def test_the_readme_states_the_version_only_where_it_is_guarded() -> None:
 
 
 def test_a_longer_number_containing_the_declared_version_is_not_a_copy_of_it() -> None:
-    r"""`#39` item 4's false positive, and the killer for three of the four lookarounds.
+    r"""`#39` item 4's false positive, and the killer for all four lookarounds.
 
     `19.9.9`, `1.9.9.9`, `2026.9.9.9`, `9.9.99`, `99.9.9` and `9.9.9.1` contain `9.9.9` and
     are not statements of it. One shape per lookaround, because a shorter list left
     `(?<!\d\.)` with no killer at all -- measured: dropping it kept all seven tests in this
     file green until `1.9.9.9` and `2026.9.9.9` were added here. `1.9.9.9` kills it; `19.9.9`
-    kills `(?<!\d)`; `9.9.99` and `9.9.9.1` kill `(?!\d|\.\d)`.
+    kills `(?<!\d)`; `9.9.99` kills the `\d` branch on the right and `9.9.9.1` the `\.\d`
+    branch -- four shapes for four lookarounds, each measured alone.
 
     The version here is deliberately not the declared one: these four tests are about the
     boundary, not about this release, and a hardcoded `0.2.0` would read as if it were.
@@ -222,14 +223,31 @@ def test_a_real_unguarded_copy_is_still_found_including_the_tag_form() -> None:
 
 
 def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> None:
-    r"""The killer for the left pair, both halves, each in one direction.
+    r"""A commit range, at **both** ends, so neither side of the boundary can narrow unseen.
 
-    A commit range puts a dot immediately before a version without making it part of a longer
-    number, and a copy inside one is still a copy -- `(?<![\d.])` alone skips it, which is the
-    one shape PR #40's second review found the bare `re.escape` match catching and this check
-    not. The second half, `(?<!\d\.)`, is what keeps `1.9.9.9` and `2026.9.9.9` out; dropping
-    it reddens the longer-number test instead.
+    A range puts a dot next to a version without making it part of a longer number, and a copy
+    inside one is still a copy. The two ends pin opposite halves of the boundary and are not
+    interchangeable:
+
+    - **Right end** (`0.1.1..9.9.9`) pins the left lookbehinds. `(?<![\d.])` in their place
+      skips it -- the one shape PR #40's second review found `main`'s bare `re.escape` catching
+      and that head's check not.
+    - **Left end** (`9.9.9..HEAD`, and `9.9.9...main` for git's symmetric form) pins the right
+      lookahead against being narrowed to swallow a range operator. `#42`: with only the
+      right-end case checked in, mutating the lookahead to `(?!\d|\.\d|\.\.)` left all seven
+      tests in this file green while
+      `_unguarded_spans("git rev-list 9.9.9..HEAD", "9.9.9")` went from `{(13, 18)}` to
+      `set()`. The idiom is everywhere in this repo's own prose (`git rev-list v0.1.1..main`),
+      so the copy it loses is the likely one. Both dot counts are checked because
+      `(?!\d|\.\d|\.\.\.)` is red only against the three-dot form -- one fixture per
+      mutation, measured alone.
     """
-    text = "**Package:** `agent_container` 9.9.9\n\nSee the range 0.1.1..9.9.9 for that.\n"
-    at = text.rindex("9.9.9")
-    assert _unguarded_spans(text, "9.9.9") == {(at, at + len("9.9.9"))}
+    right_end = "**Package:** `agent_container` 9.9.9\n\nSee the range 0.1.1..9.9.9 for that.\n"
+    left_end = "**Package:** `agent_container` 9.9.9\n\nRun git rev-list 9.9.9..HEAD for that.\n"
+    left_end_3 = "**Package:** `agent_container` 9.9.9\n\nOr compare 9.9.9...main instead.\n"
+    at_right = right_end.rindex("9.9.9")
+    at_left = left_end.index("9.9.9..HEAD")
+    at_left_3 = left_end_3.index("9.9.9...main")
+    assert _unguarded_spans(right_end, "9.9.9") == {(at_right, at_right + len("9.9.9"))}
+    assert _unguarded_spans(left_end, "9.9.9") == {(at_left, at_left + len("9.9.9"))}
+    assert _unguarded_spans(left_end_3, "9.9.9") == {(at_left_3, at_left_3 + len("9.9.9"))}
