@@ -15,10 +15,10 @@ move deliberately.
      outside `tests/test_packaging.py`'s guard: a changelog records what each release
      declared, including past ones, so it cannot be made to track `__version__`. -->
 
-Nine commits past `v0.1.1`. **No tag exists for this state**: tag creation is blocked by
-policy in the scheduled environment that prepared this, so the version is bumped here and
-the tag is left for whoever can cut one. Until then nothing in this section reaches apps
-18, 19 or 20, whatever they pin.
+The commits listed below sit past `v0.1.1`. **No tag exists for this state**: tag
+creation is blocked by policy in the scheduled environment that prepared this, so the
+version is bumped here and the tag is left for whoever can cut one. Until then nothing
+in this section reaches apps 18, 19 or 20, whatever they pin.
 
 **Minor bump, not a patch.** `b2d9ed1` (#30) changes behaviour on a *valid* wire value,
 measured against `v0.1.1`:
@@ -43,10 +43,23 @@ judgement is recorded rather than assumed: see `17-agent-container#27`.
   above. Unknown values raise. **The only change to the library's API behaviour in this
   release.** Two others change behaviour without being API: `#21` and `#25` change what a
   staged description reads after `apply()`, neither reachable through `ToolContext`, and
-  `#31` changes what the demo prints, which is not library API at all. `#28` and `#35` are
+  `#31` changes the demo CLI's own printed tally (`agent_container.demo` does ship, and
+  CI imports `validate_event_stream` from the built wheel; what `#31` changed is the
+  private `_StopReasons` and the tally it prints, not the agent API). `#28` and `#35` are
   tests only; `#37` edits `agent_container/testing/contracts.py`, which ships -- consumers
   import it to run the shared contract suite -- but it tightens what that suite checks
-  rather than changing runtime behaviour.
+  rather than changing runtime behaviour. **That tightening is the one thing in this
+  release a dependent must act on**, even though no runtime behaviour moves: apps 18, 19
+  and 20 run `StagedChangeContract` against *their own* `StagedChange`, so an
+  implementation that freezes `description` and leaves `full_description` a live view of
+  the arguments **newly fails a suite it previously passed**. Measured with
+  `contracts.py` reverted to `v0.1.1`: the checked-in witness
+  `test_the_contract_rejects_an_unshortened_record_that_moves` reports `DID NOT RAISE`,
+  so that implementation really was told it conformed. Budget for a red suite on the
+  bump, not just a version number.
+- `#38` — the declared version tracks the release (`0.2.0` in `pyproject.toml` and
+  `agent_container.__version__`), and `tests/test_packaging.py` guards the two literals,
+  the README's quoted copy and the built wheel's metadata against drifting apart again.
 - `#37`, `#35` — `StagedChangeContract` carries the `full_description` freeze, with the
   mutation that kills it checked in.
 - `#31` — the demo's stop-reason tally compares `LoopEventKind` with `==`, not `is`.

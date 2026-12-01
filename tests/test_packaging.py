@@ -65,6 +65,29 @@ README = REPO_ROOT / "README.md"
 README_VERSION = re.compile(r"`agent_container`\s+(\d+\.\d+\.\d+)")
 
 
+def _unguarded_spans(text: str, version: str) -> set[tuple[int, int]]:
+    r"""Where `text` states `version` outside the guarded `README_VERSION` form.
+
+    The declared version is matched as a whole version, not as a substring: a README
+    mentioning `10.2.0` or `0.2.01` while the library declares `0.2.0` would otherwise be
+    reported as an unguarded copy of it (`17-agent-container#39`, item 4).
+
+    The boundary is a lookaround over digits and dots, **not** `\b` on both sides, which was
+    the shape the issue suggested. Measured: `\b` also suppresses `v0.2.0`, and a tag-form
+    copy of the *current* version is exactly the stale copy this check exists to catch --
+    `README.md:148` states past versions in that form. `(?<![\d.])` excludes a longer number
+    to the left while leaving a `v` prefix matchable; `(?![\d.])` does the same to the right.
+
+    Split out of the test so both directions have a killer: a longer number that merely
+    contains the declared version is not a copy, and a real copy is still found. Without
+    them a boundary this narrow could stop detecting anything and stay green.
+    """
+    pattern = re.compile(rf"(?<![\d.]){re.escape(version)}(?![\d.])")
+    everywhere = {m.span() for m in pattern.finditer(text)}
+    guarded = {m.span(1) for m in README_VERSION.finditer(text)}
+    return everywhere - guarded
+
+
 def _declared_in_pyproject() -> str:
     with PYPROJECT.open("rb") as handle:
         project = tomllib.load(handle)["project"]
@@ -122,13 +145,34 @@ def test_the_readme_states_the_version_only_where_it_is_guarded() -> None:
     track, which is why the guarded pattern stays anchored to `` `agent_container` X.Y.Z ``
     rather than matching every `\d+\.\d+\.\d+`.
     """
-    text = README.read_text(encoding="utf-8")
-    everywhere = {m.span() for m in re.finditer(re.escape(__version__), text)}
-    guarded = {m.span(1) for m in README_VERSION.finditer(text)}
-    unguarded = everywhere - guarded
+    unguarded = _unguarded_spans(README.read_text(encoding="utf-8"), __version__)
     assert not unguarded, (
         f"README.md states the declared version {__version__!r} at "
         f"{sorted(unguarded)} outside the guarded "
         "`` `agent_container` X.Y.Z `` form, so those copies will go stale at the next bump "
         "without anything catching it. State it once, in the header line, and refer to that."
     )
+
+
+def test_a_longer_number_containing_the_declared_version_is_not_a_copy_of_it() -> None:
+    """The killer for the boundary: `#39` item 4's false positive.
+
+    `10.2.0` and `0.2.01` contain `0.2.0` as a substring and are not statements of it.
+    Removing either lookaround makes this test red.
+    """
+    text = "**Package:** `agent_container` 0.2.0\n\nSee also 10.2.0, 0.2.01 and 40.2.0.\n"
+    assert _unguarded_spans(text, "0.2.0") == set()
+
+
+def test_a_real_unguarded_copy_is_still_found_including_the_tag_form() -> None:
+    r"""The other direction, so the boundary cannot go quietly vacuous.
+
+    Two shapes that must stay caught: a bare copy in prose, and the same version written as
+    a git tag. The tag form is why this uses lookarounds rather than `\b`, which suppresses
+    it -- and a tag-form copy of the current version goes stale at the next bump exactly like
+    a bare one.
+    """
+    bare = "**Package:** `agent_container` 0.2.0\n\nInstall 0.2.0 from the wheel.\n"
+    tagged = "**Package:** `agent_container` 0.2.0\n\nPinned at `v0.2.0`.\n"
+    assert len(_unguarded_spans(bare, "0.2.0")) == 1
+    assert len(_unguarded_spans(tagged, "0.2.0")) == 1
