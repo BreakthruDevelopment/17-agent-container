@@ -61,7 +61,7 @@ judgement is recorded rather than assumed: see `17-agent-container#27`.
   tag exports `ModelProviderContract`, `OverlapProbe` and `ToolContract` only), and none
   of the three imports `agent_container.testing` on its `main` today. What they will
   notice on the bump is `#30`'s `is_retryable` flip above.
-- `#41` — the packaging guard reads a `v`-prefixed version as a **tag name**, not as a stale
+- `#41` — the packaging guard reads a standalone `v` prefix as a **tag name**, not as a stale
   copy of the declared version. Nothing a consumer imports changes; this matters here because
   it is what lets the tag this section is waiting for be written down truthfully in the README
   once someone can cut it. Test-only (`tests/test_packaging.py`).
