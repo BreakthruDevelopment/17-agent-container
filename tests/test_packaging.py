@@ -26,8 +26,9 @@ ways, see the PR.
 
 **What this file does not catch, stated rather than implied.** It cannot see git tags, so
 it cannot catch the actual historical mistake: both literals stale *together* while a new
-tag is cut. Reverting both to `0.1.0` -- `main`'s exact state -- leaves this file green,
-because that tree is self-consistent and only the tag disagrees with it.
+tag is cut. Reverting both to `0.1.0` -- the state of `v0.1.0` and `v0.1.1` alike --
+leaves this file green, because that tree is self-consistent and only the tag disagrees
+with it.
 `actions/checkout@v5` fetches no tags, so no test here can close that; bumping before a
 tag is a release step, recorded in `CHANGELOG.md` and tracked by
 `17-agent-container#27`.
@@ -170,13 +171,17 @@ def test_the_readme_states_the_version_only_where_it_is_guarded() -> None:
 
 
 def test_a_longer_number_containing_the_declared_version_is_not_a_copy_of_it() -> None:
-    r"""`#39` item 4's false positive, and the killer for three of the four lookarounds.
+    r"""`#39` item 4's false positive, and the killer for all four lookarounds.
 
     `19.9.9`, `1.9.9.9`, `2026.9.9.9`, `9.9.99`, `99.9.9` and `9.9.9.1` contain `9.9.9` and
-    are not statements of it. One shape per lookaround, because a shorter list left
-    `(?<!\d\.)` with no killer at all -- measured: dropping it kept all seven tests in this
-    file green until `1.9.9.9` and `2026.9.9.9` were added here. `1.9.9.9` kills it; `19.9.9`
-    kills `(?<!\d)`; `9.9.99` and `9.9.9.1` kill `(?!\d|\.\d)`.
+    are not statements of it. Six shapes, four of them doing the work -- one per lookaround,
+    each measured alone: `19.9.9` kills `(?<!\d)`, `1.9.9.9` kills `(?<!\d\.)`, `9.9.99`
+    kills the `\d` branch on the right and `9.9.9.1` the `\.\d` branch. `99.9.9` and
+    `2026.9.9.9` are redundant with the first two, kept as the shapes a reader expects to see
+    listed. Four is the minimum, and *which* four matters rather than how many: PR #40's
+    second-head list (`19.9.9`, `9.9.99`, `99.9.9`, `9.9.9.1`) left `(?<!\d\.)` with no killer
+    at all -- dropping that lookaround kept every test in this file green until `1.9.9.9` was
+    added.
 
     The version here is deliberately not the declared one: these four tests are about the
     boundary, not about this release, and a hardcoded `0.2.0` would read as if it were.
@@ -222,14 +227,55 @@ def test_a_real_unguarded_copy_is_still_found_including_the_tag_form() -> None:
 
 
 def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> None:
-    r"""The killer for the left pair, both halves, each in one direction.
+    r"""A commit range, over the full cross-product of the three axes that have broken it.
 
-    A commit range puts a dot immediately before a version without making it part of a longer
-    number, and a copy inside one is still a copy -- `(?<![\d.])` alone skips it, which is the
-    one shape PR #40's second review found the bare `re.escape` match catching and this check
-    not. The second half, `(?<!\d\.)`, is what keeps `1.9.9.9` and `2026.9.9.9` out; dropping
-    it reddens the longer-number test instead.
+    A range puts a dot next to a version without making it part of a longer number, and a copy
+    inside one is still a copy. Three review rounds on this file each found a narrowing no
+    fixture killed, and each time it was the same shape one axis over -- so the axes are
+    enumerated here rather than sampled:
+
+    - **Which end the version sits at** (`0.1.1..9.9.9` / `9.9.9..0.1.1`): the right end pins
+      the left lookbehinds, the left end pins the right lookahead. `#42` was filed because only
+      the right end was covered -- `(?!\d|\.\d|\.\.)` left all seven tests in this file green
+      while `_unguarded_spans("git rev-list 9.9.9..HEAD", "9.9.9")` went from `{(13, 18)}` to
+      `set()`.
+    - **How many dots** (`..` / `...`): `#43`'s first review. `(?<!\.\.\.)` added to the
+      lookbehinds left all seven green -- `#42`'s hole mirrored one side over, because `..` is
+      a prefix of `...` on one side and not the other.
+    - **What sits across the operator**, a version or a word (`main..9.9.9` / `9.9.9..HEAD`):
+      `#43`'s second review. `(?!\d|\.+\d)`, a one-character edit, left all seven green and lost
+      `git rev-list 9.9.9..0.1.1` -- a version-to-version range, which is this file's own
+      right-end fixture read from the other end.
+
+    2 x 2 x 2, so all eight cells are below. Several are redundant against the mutations named
+    above; the cross-product is kept for the cells nobody has thought to mutate yet, which is
+    where all three findings came from.
+
+    **This is not a proof that no narrowing can pass.** An arbitrary regex has unboundedly many
+    and three rounds found one each; what these eight give is every cell of the axes that have
+    actually broken, so a fourth round has to find a new kind of mistake rather than the same
+    one again. The claim this docstring is allowed to make is that one, and no more -- the
+    earlier headlines ("at both ends", "both dot counts") were each falsified by the next round.
+
+    `README.md` is the only file the guard reads and contains no commit range; the only tracked
+    matches for `git grep -nE "[0-9A-Za-z]\.\.[0-9A-Za-z]"` at `main` are in this file. So these
+    are the standard git idiom rather than a shape already present in the README. (That grep
+    sees the two-dot form only; the three-dot form matches nothing tracked at all.)
     """
-    text = "**Package:** `agent_container` 9.9.9\n\nSee the range 0.1.1..9.9.9 for that.\n"
-    at = text.rindex("9.9.9")
-    assert _unguarded_spans(text, "9.9.9") == {(at, at + len("9.9.9"))}
+    header = "**Package:** `agent_container` 9.9.9\n\n"
+    ranges = (
+        "0.1.1..9.9.9",
+        "0.1.1...9.9.9",
+        "main..9.9.9",
+        "main...9.9.9",
+        "9.9.9..0.1.1",
+        "9.9.9...0.1.1",
+        "9.9.9..HEAD",
+        "9.9.9...main",
+    )
+    for rng in ranges:
+        text = f"{header}See git log {rng} for that.\n"
+        at = text.index(rng) + rng.index("9.9.9")
+        assert _unguarded_spans(text, "9.9.9") == {(at, at + len("9.9.9"))}, (
+            f"the copy in the range {rng!r} was not reported"
+        )
