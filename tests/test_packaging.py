@@ -90,15 +90,56 @@ def _unguarded_spans(text: str, version: str) -> set[tuple[int, int]]:
     bare match caught and it did not. The two halves kill different things and each needed
     its own case: `(?<!\d)` rejects `19.9.9`, `(?<!\d\.)` rejects `1.9.9.9`, and dropping
     the latter left every test in this file green until that shape was added to the case
-    below. A `v` prefix stays matchable, which `\b` does not allow;
-    `test_a_real_unguarded_copy_is_still_found_including_the_tag_form` pins that, and whether a
-    tag line *should* be guarded is held open at `17-agent-container#41`.
+    below.
+
+    The third lookbehind, `(?<!(?<![A-Za-z])v)`, rejects a **tag reference**:
+    `17-agent-container#41`. A tag
+    name and a declared version are different facts in this repo -- `v0.1.1` shipped declaring
+    `0.1.0`, as `v0.1.0` had -- so ``The latest tag is `v0.2.0``` is a true statement about
+    which tag exists, not a copy of what the library declares. It stays true while
+    `__version__` moves, exactly as `README.md:148`'s history does, which is the same reason
+    the guarded pattern is anchored rather than matching every `\d+\.\d+\.\d+`.
+
+    Without it the guard fired precisely when the statement was most true: nothing fires today
+    only because the README states `v0.1.1` while `0.2.0` is declared, and cutting the tag
+    `#27` wants at the declared version and writing it down turned the suite red (measured, by
+    appending one line to the README). At the *next* bump the same line would go quiet again on
+    its own, the firing having never outlived the agreement it objected to.
+
+    It excludes a **standalone** `v`, not any `v`, which is what the nesting is for: the inner
+    `(?<![A-Za-z])` requires that the `v` itself not be preceded by a letter -- letters only,
+    measured: `1v9.9.9` and `_v9.9.9` read as tags too -- so `v9.9.9` is a tag and
+    `dev9.9.9` and `rev9.9.9` are not tags and are still reported. A bare `(?<!v)` reads one
+    character and cannot tell those apart; it was this PR's first form, and `#45`'s review
+    measuring that hole is why the nesting is here.
+    `test_the_tag_exclusion_is_only_a_standalone_lowercase_v` pins all three directions, and
+    each dies to a different mutation: widening to `(?<!v)` loses `dev9.9.9`, widening to
+    `(?<![A-Za-z])` loses the capital, and dropping the lookbehind altogether loses the tag
+    itself. Lowercase only, deliberately: a capital
+    `V9.9.9` is reported, because `(?<![A-Za-z])` -- which would cover it -- is *wider* than
+    this, not narrower (measured: it swallows `V9.9.9`, `dev9.9.9` and `rev9.9.9` alike), and
+    this repo writes lowercase tags.
+
+    What this costs, stated rather than discovered later: a genuine stale copy written as a
+    standalone ``v0.2.0`` escapes. That is the trade `#41` names, and it is irreducible here --
+    this file cannot distinguish the two facts from the declared version alone, because it never
+    knows which tag exists, so it can only decline to misread one. Nothing checks that the
+    README's tag lines name tags that exist; `#41` records that as the gap this leaves rather
+    than one it closes, and closing it needs a check that reads `git tag`.
+
+    The alternative `#41` weighed -- a second anchored pattern for the tag form, whose spans
+    count as guarded -- is declined, and `#45`'s review sharpened the reason. Both shapes the
+    README writes put the tag in backticks (``git tag `v0.1.1``` at `:5`, ``The latest tag is
+    `v0.1.1``` at `:148`), so a pattern anchored on ``\`v(\d+\.\d+\.\d+)\``` would cover
+    both and be narrower than this. It is declined because it trades this false positive for a
+    new one the moment someone writes a tag without backticks, where a lookbehind on the `v`
+    does not care about the surrounding punctuation.
 
     Split out of the test so each part of the boundary has a killer, and so the "still detects
     something" direction is checked at all: a boundary this narrow could otherwise stop
     detecting anything and stay green, which is this repo's recurring defect.
     """
-    pattern = re.compile(rf"(?<!\d)(?<!\d\.){re.escape(version)}(?!\d|\.\d)")
+    pattern = re.compile(rf"(?<!\d)(?<!\d\.)(?<!(?<![A-Za-z])v){re.escape(version)}(?!\d|\.\d)")
     everywhere = {m.span() for m in pattern.finditer(text)}
     guarded = {m.span(1) for m in README_VERSION.finditer(text)}
     return everywhere - guarded
@@ -205,25 +246,104 @@ def test_a_copy_at_the_end_of_a_sentence_is_still_found() -> None:
     assert _unguarded_spans(text, "9.9.9") == {(at, at + len("9.9.9"))}
 
 
-def test_a_real_unguarded_copy_is_still_found_including_the_tag_form() -> None:
-    r"""The other direction, so the boundary cannot go quietly vacuous.
+def test_a_real_unguarded_copy_is_found_but_a_tag_reference_is_not() -> None:
+    r"""`#41`: the two directions in one test, because either alone can go vacuous.
 
     Spans, not counts, as `test_the_readme_states_the_version_only_where_it_is_guarded`
     does: two different single occurrences would otherwise compare equal.
 
-    The tag form is here because the **left** half has to keep matching it -- `\b` does not,
-    and dropping it would narrow the guard beyond what `#39` asked for. It is *not* a claim
-    that a tag reference is a stale copy: a tag states which tag exists, which this repo's
-    own history makes a different fact from what the library declares (`v0.1.1` shipped
-    declaring `0.1.0`). The consequence is that a truthful ``git tag `v9.9.9``` line reads as
-    unguarded while `9.9.9` is declared, here and on `main` alike. `17-agent-container#41`
-    holds that question; this test pins today's answer so it cannot move by accident.
+    **Both halves are load-bearing, and they fail to opposite mutations** -- which is why they
+    are not two tests. The bare copy is the "still detects something" direction: a boundary
+    this narrow could otherwise stop detecting anything and stay green, which is this repo's
+    recurring defect. The tag reference is a killer for the third lookbehind: dropping it
+    reports `(50, 55)` here, where it should report nothing.
+
+    No count of how many *other* tests that mutation takes is given, on purpose. Three drafts
+    of this sentence tried, and all three were wrong -- each was true when written and rotted
+    when the next commit added a neighbour, twice within `#45` itself. That is `#44`'s subject
+    in `#44`'s file, and the lesson generalises past the wording: a docstring that counts its
+    neighbours has made them its dependency. Re-run the mutation; do not trust a tally.
+
+    The assertion flipped at `#41`. Before it, a tag line read as an unguarded copy -- stated
+    at the time as a known consequence rather than a claim that it was right, with this test
+    pinning the behaviour so it could not move by accident. `#41` is it moving deliberately:
+    see `_unguarded_spans`'s docstring for why a tag name is not a declaration site, and what
+    excluding it costs.
     """
     bare = "**Package:** `agent_container` 9.9.9\n\nInstall 9.9.9 from the wheel.\n"
     tagged = "**Package:** `agent_container` 9.9.9\n\nPinned at `v9.9.9`.\n"
-    at_bare, at_tagged = bare.rindex("9.9.9"), tagged.rindex("9.9.9")
+    at_bare = bare.rindex("9.9.9")
     assert _unguarded_spans(bare, "9.9.9") == {(at_bare, at_bare + 5)}
-    assert _unguarded_spans(tagged, "9.9.9") == {(at_tagged, at_tagged + 5)}
+    assert _unguarded_spans(tagged, "9.9.9") == set()
+
+
+def test_the_readme_survives_a_truthful_tag_line_at_the_declared_version() -> None:
+    r"""`#41` end to end, against the real `README.md` rather than a fixture.
+
+    This is the scenario the issue was filed from: `#27` wants a tag cut at the declared
+    version, and writing that down truthfully turned
+    `test_the_readme_states_the_version_only_where_it_is_guarded` red. The guard tests above
+    work on synthetic text with a deliberately unreal `9.9.9`, so none of them would notice if
+    the real README grew a shape they do not model.
+
+    Three assertions, and the first is not ceremony. `#45`'s review measured that **the bare
+    half does not prove the real file was read**: `at_bare` is derived from the same string, so
+    substituting `readme = ""` left this test green. What the bare half pins is that the guard
+    still reports an unguarded non-`v` copy *at the right span*; what pins the file is the
+    header-line assertion, which goes red the moment `README.md` stops stating the version in
+    the guarded form -- the one shape this whole test is parasitic on.
+
+    The tagged half is sensitive to the real file too (any unguarded copy already in
+    `README.md` makes it red), but only by accident of the file being clean today, which is not
+    something to rest a claim on.
+    """
+    readme = README.read_text(encoding="utf-8")
+    assert README_VERSION.search(readme) is not None, (
+        "README.md no longer states the version in the guarded form, so appending to it tests "
+        "nothing about the real file. `test_the_readme_quotes_the_declared_version` owns that "
+        "property; this is the assertion that stops *this* test passing vacuously."
+    )
+
+    tagged = f"{readme}The latest tag is `v{__version__}`.\n"
+    bare = f"{readme}The latest tag is {__version__}.\n"
+    at_bare = bare.rindex(__version__)
+
+    assert _unguarded_spans(tagged, __version__) == set()
+    assert _unguarded_spans(bare, __version__) == {(at_bare, at_bare + len(__version__))}
+
+
+def test_the_tag_exclusion_is_only_a_standalone_lowercase_v() -> None:
+    r"""The tag lookbehind's extent: `v9.9.9` is a tag, `dev9.9.9` and `V9.9.9` are not.
+
+    Every lookaround in this file has a killer, because one without a killer is free to widen
+    silently. `(?<!\d\.)` is the precedent -- it had none until `1.9.9.9` was added, and
+    dropping it kept every test in the file green -- and `#45`'s first head repeated the
+    mistake exactly: `(?<!v)` went in with no killer, and `(?<![A-Za-z])`, `(?<![vV])` and
+    `(?<!\w)` each left the whole file green against it, a direction `main` had held through
+    the old tagged assertion and the rename lost.
+
+    Three directions, each dying to a different widening, so none can go vacuous:
+
+    - **`dev9.9.9` is reported.** Widening to a bare `(?<!v)` loses it: that form reads one
+      character and cannot tell a tag prefix from the last letter of a word, which is the hole
+      `#45`'s review measured on this PR's first head.
+    - **A capital `V9.9.9` is reported.** Widening to `(?<![A-Za-z])` loses it. Worth stating
+      plainly because the first head's docstring had this backwards and called that form a
+      *narrowing*: it is wider than what is here, swallowing `V9.9.9`, `dev9.9.9` and
+      `rev9.9.9` alike.
+    - **`v9.9.9` is not reported.** That half lives in
+      `test_a_real_unguarded_copy_is_found_but_a_tag_reference_is_not` rather than here, so
+      this test cannot pass by the exclusion having vanished altogether. It is named because
+      the claim is three directions with three distinct killers, and one of them is elsewhere.
+    """
+    header = "**Package:** `agent_container` 9.9.9\n\n"
+    capital = f"{header}Pinned at `V9.9.9`.\n"
+    word_ending_in_v = f"{header}Install dev9.9.9 now.\n"
+    at_capital = capital.rindex("9.9.9")
+    at_word = word_ending_in_v.rindex("9.9.9")
+
+    assert _unguarded_spans(capital, "9.9.9") == {(at_capital, at_capital + 5)}
+    assert _unguarded_spans(word_ending_in_v, "9.9.9") == {(at_word, at_word + 5)}
 
 
 def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> None:
@@ -240,8 +360,22 @@ def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> 
       while `_unguarded_spans("git rev-list 9.9.9..HEAD", "9.9.9")` went from `{(13, 18)}` to
       `set()`.
     - **How many dots** (`..` / `...`): `#43`'s first review. `(?<!\.\.\.)` added to the
-      lookbehinds left all seven green -- `#42`'s hole mirrored one side over, because `..` is
-      a prefix of `...` on one side and not the other.
+      lookbehinds left all seven green. `17-agent-container#44` item 2: the cause first given
+      here -- that `..` is a prefix of `...` "on one side and not the other" -- was wrong, and
+      the relation is **symmetric**. Measured at this head, each mutation alone, listing the
+      fixtures that catch it:
+
+      | Added | Caught by |
+      | --- | --- |
+      | `(?<!\.\.)` left | all four with the version on the right |
+      | `(?<!\.\.\.)` left | `0.1.1...9.9.9`, `main...9.9.9` |
+      | `\.\.` to the right | all four with the version on the left |
+      | `\.\.\.` to the right | `9.9.9...0.1.1`, `9.9.9...main` |
+
+      So at **both** ends a three-dot fixture subsumes the two-dot mutation and a two-dot
+      fixture subsumes neither three-dot one -- the same way round on each side. What let
+      `(?<!\.\.\.)` survive `#42`'s head was which fixtures that head happened to add (two-dot
+      on each side), not prefix-hood having a side.
     - **What sits across the operator**, a version or a word (`main..9.9.9` / `9.9.9..HEAD`):
       `#43`'s second review. `(?!\d|\.+\d)`, a one-character edit, left all seven green and lost
       `git rev-list 9.9.9..0.1.1` -- a version-to-version range, which is this file's own
@@ -257,10 +391,16 @@ def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> 
     one again. The claim this docstring is allowed to make is that one, and no more -- the
     earlier headlines ("at both ends", "both dot counts") were each falsified by the next round.
 
-    `README.md` is the only file the guard reads and contains no commit range; the only tracked
-    matches for `git grep -nE "[0-9A-Za-z]\.\.[0-9A-Za-z]"` at `main` are in this file. So these
-    are the standard git idiom rather than a shape already present in the README. (That grep
-    sees the two-dot form only; the three-dot form matches nothing tracked at all.)
+    `README.md` is the only file the guard reads and contains no commit range in either form
+    (measured: zero matches for `[0-9A-Za-z]\.\.\.?[0-9A-Za-z]`); for both the two-dot and the
+    three-dot greps, the only tracked file that matches is this one. So these are the standard
+    git idiom rather than a shape already present in the README.
+
+    `17-agent-container#44` item 1: that last clause used to read "the three-dot form matches
+    nothing tracked at all", which was true of `main` at `70f6654` and false from `#43`, whose
+    four three-dot fixtures are checked in above -- a clause in this file falsified by the file
+    it is written in. Stated as a property of the README, which is what the paragraph is for,
+    rather than as a count of what the repo happens to contain.
     """
     header = "**Package:** `agent_container` 9.9.9\n\n"
     ranges = (
