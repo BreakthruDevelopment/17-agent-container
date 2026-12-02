@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from typing import cast
 
@@ -191,11 +192,42 @@ def test_an_unknown_category_is_a_value_error_not_a_default() -> None:
 
     A raise inside a tool is turned by the loop into a non-retryable `internal` result with a
     fixed message, so this cannot reach the model or a client as text.
+
+    `match=` is load-bearing, not decoration: bare, this test passed whatever the message said --
+    including the stdlib enum's, which echoes the value it rejected. PR #30's review measured
+    that.
     """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="error_category"):
         ToolResult.error(_wire("nonsense"), "x")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="error_category"):
         ToolResult("x", is_error=True, error_category=_wire("nonsense"))
+
+
+def test_the_refusal_names_the_field_and_the_valid_values_never_the_value() -> None:
+    """Both construction paths, because they used to give different messages.
+
+    `error()` coerced with `ErrorCategory(category)`, whose message interpolates the rejected
+    value; direct construction had a hand-written one that did not. A category can reach this
+    library out of a consumer's parsed input, so neither should echo it. Measured on PR #30's
+    first head: the `error()` line below failed with `'AKIA-not-a-category-0123456789' is not a
+    valid ErrorCategory`.
+    """
+    looks_like_a_key = "AKIA-not-a-category-0123456789"
+    builders: tuple[Callable[[], ToolResult], ...] = (
+        lambda: ToolResult.error(_wire(looks_like_a_key), "m"),
+        lambda: ToolResult("m", is_error=True, error_category=_wire(looks_like_a_key)),
+        lambda: ToolResult("m", is_error=True, error_category=cast(ErrorCategory, 3)),
+    )
+    for build in builders:
+        with pytest.raises(ValueError) as caught:
+            build()
+        message = str(caught.value)
+        assert looks_like_a_key not in message
+        assert "3 is not" not in message
+        assert "error_category" in message
+        # The valid values, and from the enum itself, so the message cannot drift off it.
+        for category in ErrorCategory:
+            assert category.value in message
 
 
 def test_a_category_that_is_not_even_a_string_is_refused() -> None:
@@ -205,6 +237,89 @@ def test_a_category_that_is_not_even_a_string_is_refused() -> None:
     """
     with pytest.raises(ValueError, match="error_category"):
         ToolResult("x", is_error=True, error_category=cast(ErrorCategory, 3))
+
+
+def test_a_string_subclass_is_handled_by_value_and_not_by_hashing() -> None:
+    """An unhashable `str` subclass must still get a `ValueError`, not a `TypeError`.
+
+    `_as_category` used to look `raw` up in a mapping, which hashes it. PR #30's review measured
+    the hole: `__hash__ = None` on a `str` subclass turned the refusal into a `TypeError`, which
+    is not what this function promises and not what callers catch. Matching by equality removes
+    the question, and this is what holds it removed.
+
+    The two halves are deliberate: an unhashable value that *is* a valid category is accepted, and
+    one that is not is refused the ordinary way.
+    """
+
+    class Unhashable(str):
+        __hash__ = None  # type: ignore[assignment]  # the point of the test
+
+    assert (
+        ToolResult.error(cast(ErrorCategory, Unhashable("transient")), "throttled").error_category
+        is ErrorCategory.TRANSIENT
+    )
+
+    with pytest.raises(ValueError, match="error_category"):
+        ToolResult("m", is_error=True, error_category=cast(ErrorCategory, Unhashable("nope")))
+
+
+def test_a_non_string_that_claims_to_equal_everything_is_still_refused() -> None:
+    """The `isinstance(raw, str)` guard, and why it is not decoration.
+
+    Without it the equality walk accepts as well as refuses: this object answers True to any
+    comparison, so it would be *stored* as whichever member the enum defines first -- `TRANSIENT`,
+    the retryable one. A caller defying the annotation would get a retryable error out of
+    nonsense rather than a refusal. PR #33's review measured that; this is what keeps the guard
+    killable.
+    """
+
+    class EqualsAnything:
+        def __eq__(self, other: object) -> bool:
+            return True
+
+        __hash__ = None  # type: ignore[assignment]  # unhashable on purpose: see the test above
+
+    with pytest.raises(ValueError, match="error_category"):
+        ToolResult("m", is_error=True, error_category=cast(ErrorCategory, EqualsAnything()))
+    with pytest.raises(ValueError, match="error_category"):
+        ToolResult.error(cast(ErrorCategory, EqualsAnything()), "m")
+
+
+def test_retryability_is_decided_on_the_member_not_on_the_argument() -> None:
+    """`error()` reads the coerced member, so the flag and the stored category cannot disagree.
+
+    The first half pins the invariant over every member and its wire value. It is a guard and not
+    a proof: every ordinary type agrees whether the flag is decided from the argument or from the
+    member, so it cannot tell those two apart. The second half is the proof, and it needs an
+    inconsistent `__eq__` because that is the only thing that separates them -- PR #33's review
+    named this hole and this is what closes it.
+    """
+    for member in ErrorCategory:
+        for supplied in (member, _wire(member.value)):
+            result = ToolResult.error(supplied, "x")
+            assert result.error_category is member
+            assert result.is_retryable is (result.error_category is ErrorCategory.TRANSIENT)
+
+    class TransientToTheMemberValidationToTheString(str):
+        """Equal to the `TRANSIENT` member, and to the plain string `"validation"`.
+
+        Contrived on purpose: a caller already defying the annotation. Decided from the argument,
+        it is retryable (it equals the `TRANSIENT` member); decided from what is stored, it is a
+        `validation` error and is not. One of those is an audit record that disagrees with itself.
+        """
+
+        def __eq__(self, other: object) -> bool:
+            if isinstance(other, ErrorCategory):
+                return other is ErrorCategory.TRANSIENT
+            return other == "validation"
+
+        __hash__ = None  # type: ignore[assignment]  # unhashable too, as above
+
+    two_faced = ToolResult.error(
+        cast(ErrorCategory, TransientToTheMemberValidationToTheString("x")), "m"
+    )
+    assert two_faced.error_category is ErrorCategory.VALIDATION
+    assert two_faced.is_retryable is False
 
 
 def test_coercion_does_not_loosen_the_consistency_rules() -> None:
