@@ -117,9 +117,11 @@ def _unguarded_spans(text: str, version: str) -> set[tuple[int, int]]:
     capital. The third direction, that a tag is skipped at all, is **not** pinned there: it is
     pinned by `test_a_real_unguarded_copy_is_found_but_a_tag_reference_is_not` and
     `test_the_readme_survives_a_truthful_tag_line_at_the_declared_version`. Measured, dropping
-    the lookbehind altogether leaves the extent test *green* and kills exactly those two
-    (`2 failed, 7 passed`), which is why the attribution matters: a reader who believed the
-    extent test covered the tag direction would think a killer existed where none does. The
+    the lookbehind altogether leaves the extent test *green* while those two go red -- no count
+    of how many other tests that mutation takes, for the reason
+    `test_a_real_unguarded_copy_is_found_but_a_tag_reference_is_not`'s own docstring gives: re-run
+    the mutation, do not trust a tally. Which is why the attribution matters: a reader who believed
+    the extent test covered the tag direction would think a killer existed where none does. The
     extent test's own docstring says this correctly; this sentence used to contradict it 220
     lines away. Lowercase only, deliberately: a capital
     `V9.9.9` is reported, because `(?<![A-Za-z])` -- which would cover it -- is *wider* than
@@ -228,8 +230,8 @@ def test_a_longer_number_containing_the_declared_version_is_not_a_copy_of_it() -
     expects to see listed. Four is the minimum *of the number boundary*, and *which* four
     matters rather than how many. It is four and not five because `#45` added a fifth
     lookbehind, `(?<!(?<![A-Za-z])v)`, which is not a number boundary and for which this test
-    is not a killer; that one is pinned by the three tests named in `_unguarded_spans`'s
-    docstring. The stronger claim below -- that every lookaround in this file has a killer --
+    is not a killer; that one is pinned by the tests named in `_unguarded_spans`'s tag-reference
+    paragraph. The stronger claim below -- that every lookaround in this file has a killer --
     still holds at this head, and covers the fifth. PR #40's second-head list (`19.9.9`,
     `9.9.99`, `99.9.9`, `9.9.9.1`) left `(?<!\d\.)` with no killer at all -- dropping that
     lookaround kept every test in this file green until `1.9.9.9` was added.
@@ -349,9 +351,12 @@ def test_the_tag_exclusion_is_only_a_standalone_lowercase_v() -> None:
 
     **"A different widening", not "a distinct killer".** Measured per direction rather than per
     test run, only a bare `(?<!v)` is direction-exclusive: `(?<![A-Za-z])`, `(?<![vV])` and
-    `(?<!\w)` each take the `dev9.9.9` direction *and* the capital one. pytest short-circuits
-    on the first failing assert, so the *reported* failure differs between those mutants while
-    the underlying cause does not. The directions are still three and none is vacuous -- each
+    `(?<!\w)` each take the `dev9.9.9` direction *and* the capital one. pytest short-circuits on
+    the first failing assert, so all three report the *same* first failure and the extra kill
+    never appears in the output at all -- measured, those three give a byte-identical
+    `assert set() == {(50, 55)}`, and only the bare form reports anything different. Per test
+    run they look like three separate killers; per direction they are not. The directions are
+    still three and none is vacuous -- each
     has at least one widening that kills it, and dropping the lookbehind kills neither of the
     two here, which is the point of naming the third elsewhere -- but a reader counting three
     separable killers from this list would be counting pytest's output, not the regex.
@@ -425,10 +430,10 @@ def test_a_copy_abutting_a_dot_that_is_not_part_of_a_number_is_still_found() -> 
     `17-agent-container#44` item 1: that last clause used to read "the three-dot form matches
     nothing tracked at all", which was true of `main` at `70f6654` and false from `#43`, whose
     four three-dot fixtures are checked in above -- a clause in this file falsified by the file
-    it is written in. The clause the paragraph now *relies* on is a property of the README,
-    which is what the paragraph is for; the count of what the repo happens to contain is still
-    above it, but demoted to a measurement at a named head, so it can go stale without
-    falsifying the paragraph. `#46` item 3 is where that split was decided.
+    it is written in. The clause the paragraph now *relies* on is the README property stated at
+    the top of this group; the count of what the repo happens to contain is kept in the
+    paragraph between the two, demoted to a measurement at a named head, so it can go stale
+    without falsifying anything above it. `#46` item 3 is where that split was decided.
     """
     header = "**Package:** `agent_container` 9.9.9\n\n"
     ranges = (
