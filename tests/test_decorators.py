@@ -156,6 +156,35 @@ async def test_cached_honours_ttl_and_the_size_bound() -> None:
     assert len(small) == 2
 
 
+async def test_cached_evicts_the_oldest_entry_and_not_the_one_it_just_stored() -> None:
+    """The bound above pins how many entries survive, not which.
+
+    So `popitem(last=False)` could become `last=True` with all 636 tests passing: the cache would
+    then evict whatever it had just written, and a full `Cached` could never serve a repeat of the
+    hottest key -- every call a miss, the wrapped tool run every time, while `len()` still looked
+    right. Measured on the mutation: the third key below is a miss on its immediate repeat.
+
+    The "served from memory" assertion is the proof. `len(cached) == 2` is a **guard** -- it
+    restates the bound the test above already owns, so that a failure here cannot be blamed on the
+    cache simply having kept everything. The oldest-key assertion pins the other end: without it, a
+    cache that evicted nothing would pass.
+    """
+    tool = EchoTool()
+    cached = Cached(tool, max_entries=2)
+    for text in ("a", "b", "c"):
+        await cached.run(EchoArgs(text=text), ctx())
+    assert len(cached) == 2
+    calls_after_fill = len(tool.calls)
+
+    # The newest key was stored last, so it must still be there.
+    await cached.run(EchoArgs(text="c"), ctx())
+    assert len(tool.calls) == calls_after_fill, "the entry just stored must be served from memory"
+
+    # The oldest key was the one evicted, so it must not be.
+    await cached.run(EchoArgs(text="a"), ctx())
+    assert len(tool.calls) == calls_after_fill + 1, "the oldest entry is the one that goes"
+
+
 async def test_a_cancelled_call_leaves_nothing_in_the_cache() -> None:
     started = asyncio.Event()
 
@@ -977,6 +1006,24 @@ async def test_mutating_the_redactor_after_staging_does_not_move_the_record() ->
         "replacing the redactor's replacement rewrote the record of what was approved: "
         f"approved {shown_at_approval!r}, now reads {staged.description!r}"
     )
+
+
+def test_a_description_of_exactly_the_display_limit_is_returned_whole() -> None:
+    """The cap's left end. Every other test of it works from above the cap --
+    `MAX_DESCRIPTION_CHARS + 1`, `* 2`, or a monkeypatched 20 against 100 characters -- so `<=`
+    could be narrowed to `<` with all 636 tests still passing, and a description of exactly the
+    limit would come back cut and suffixed instead of whole (measured: 1000 in, 1003 out).
+
+    This is the approval-record text an interceptor must not be able to move, so the one length
+    where "shorten" and "leave alone" meet is worth stating rather than inferring.
+
+    The first assertion is the proof; the `+ "y"` line is a **guard** pinning the other end, and it
+    survives the mutation -- without it, a `limit_description` that stopped shortening anything at
+    all would still pass.
+    """
+    exact = "x" * MAX_DESCRIPTION_CHARS
+    assert limit_description(exact) == exact
+    assert limit_description(exact + "y") == exact + "..."
 
 
 async def test_patching_the_display_limit_after_staging_does_not_shorten_the_record(

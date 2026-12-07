@@ -23,6 +23,62 @@ def test_each_limit_is_reached_not_passed() -> None:
     assert "10 of 10 seconds" in exceeded.message
 
 
+def test_every_ceiling_is_reached_not_passed_including_tokens() -> None:
+    """`test_each_limit_is_reached_not_passed` above names the general case and shows one of three.
+
+    It observes only `wall_clock` at its boundary: tokens get to 20 of 50 and turns to 1 of 2. The
+    `>=` on each of the other two was therefore load-bearing but unproven, and for tokens nothing
+    else in the suite covered it either -- mutating `tokens_used >= max_tokens` to `>` left all 636
+    tests passing, while the same mutation on turns is killed by 12 and on wall-clock by 2.
+
+    One budget per ceiling, so each assertion can only fail for its own reason: a shared budget
+    would let whichever limit is checked first mask the others.
+
+    Which lines do the work: the two "is under the ceiling" assertions are **guards**, pinning the
+    other end so the proof below cannot pass by refusing everything; they survive both mutations.
+    The two "has reached the ceiling" assertions are the **proof** -- each is what turns red when
+    its own `>=` becomes `>`. The `(used, maximum)` tuple is specificity, not a killer.
+    """
+    at_tokens = Budget(max_turns=99, max_tokens=100, max_seconds=999.0)
+    at_tokens.start()
+    at_tokens.record_turn(99)
+    assert at_tokens.check() is None, "99 of 100 tokens is under the ceiling"
+    at_tokens.record_turn(1)
+    exceeded = at_tokens.check()
+    assert exceeded is not None, "exactly 100 of 100 tokens has reached the ceiling"
+    assert exceeded.limit == "tokens"
+    assert (exceeded.used, exceeded.maximum) == (100, 100)
+
+    at_turns = Budget(max_turns=2, max_tokens=99_999, max_seconds=999.0)
+    at_turns.start()
+    at_turns.record_turn(1)
+    assert at_turns.check() is None, "1 of 2 turns is under the ceiling"
+    at_turns.record_turn(1)
+    turns_exceeded = at_turns.check()
+    assert turns_exceeded is not None, "exactly 2 of 2 turns has reached the ceiling"
+    assert turns_exceeded.limit == "turns"
+
+
+def test_a_zero_token_budget_is_legal_and_only_negative_is_refused() -> None:
+    """Zero is an allowance, not an error: the guard is `< 0`, and its left end needs pinning.
+
+    `test_negative_limits_are_rejected` pins `-1` only, so widening the guard to `<= 0` -- which
+    refuses a legal budget at construction -- left all 636 tests passing. Zero is plainly meant to
+    be legal for a limit: `test_loop.py::test_a_zero_turn_budget_makes_no_model_call` already
+    depends on it for turns, and a zero allowance must report itself exhausted rather than raise.
+
+    Construction is the proof: under `<= 0` this raises at the first line and never reaches the
+    assertions. Those assertions carry their own weight too -- they are what fails if the token
+    ceiling's `>=` becomes `>`, since 0 of 0 is then not yet reached.
+    """
+    zero = Budget(max_turns=5, max_tokens=0, max_seconds=99.0)
+    zero.start()
+    exhausted = zero.check()
+    assert exhausted is not None, "a zero-token budget is already at its ceiling"
+    assert exhausted.limit == "tokens"
+    assert (exhausted.used, exhausted.maximum) == (0, 0)
+
+
 def test_a_budget_cannot_be_started_twice() -> None:
     b = Budget()
     b.start()
@@ -63,6 +119,23 @@ def test_fence_cuts_long_output() -> None:
         tool="t", tool_use_id="i", content="x" * (MAX_TOOL_OUTPUT_CHARS + 1), nonce="nxxxxxxxx"
     )
     assert "truncated by the library" in text
+
+
+def test_fence_leaves_output_of_exactly_the_cap_alone() -> None:
+    """The cap's other end. The test above uses `MAX_TOOL_OUTPUT_CHARS + 1` and is the only one
+    that touches this boundary, so `>` could be widened to `>=` with all 636 tests still passing --
+    and then a result of exactly the cap carries a truncation notice about output that was never
+    cut. The notice is read by the model, so an untruthful one invites it to ask for the rest of
+    something complete.
+
+    The first assertion is the proof. `body in text` is a **guard** on the case rather than a
+    killer: content of exactly the cap is not cut under either version, so it only states that this
+    case really is the untruncated one.
+    """
+    body = "x" * MAX_TOOL_OUTPUT_CHARS
+    text = fence_tool_output(tool="t", tool_use_id="i", content=body, nonce="nxxxxxxxx")
+    assert "truncated by the library" not in text
+    assert body in text
 
 
 # --- regression: the fence header is not an escape hatch (review of PR #9, B1) ---

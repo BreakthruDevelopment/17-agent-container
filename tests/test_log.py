@@ -111,6 +111,45 @@ async def test_duration_is_elapsed_since_the_first_event_of_the_run() -> None:
     assert rows[0]["tool"] is None
 
 
+async def test_the_run_map_holds_max_runs_and_forgets_the_oldest_run_first() -> None:
+    """The bound on the start-time map had no killer at either end.
+
+    Nothing covered how many run ids it holds or which ones, so two mutations left all 636 tests
+    passing: `popitem(last=True)` kept the two stale runs and dropped the live one, and `>=` for `>`
+    held `max_runs - 1`. Both are observable from outside, because the map is what makes `duration`
+    real -- a forgotten run id is read as a first sighting and its duration resets to 0.0, so a
+    long run would report 0.0 for every line after the one that evicted it.
+
+    `r1` is the oldest and is the one that must be forgotten; `r2` and `r3` must both still be
+    remembered, which is what `max_runs - 1` would break.
+
+    The second round asks about the two survivors **before** the forgotten one, because a miss is
+    itself an insertion and so evicts in turn: probing `r1` first would push `r2` out and the
+    later assertion would fail for that reason instead of its own.
+    """
+    clock = {"t": 0.0}
+
+    def now() -> float:
+        return clock["t"]
+
+    stream = io.StringIO()
+    sub = JsonLinesSubscriber(stream, clock=now, max_runs=2)
+    for run_id in ("r1", "r2", "r3"):
+        clock["t"] += 1.0
+        await sub.on_event(LoopEvent(LoopEventKind.MODEL_CALLED, run_id=run_id, turn=1))
+
+    clock["t"] = 100.0
+    for run_id in ("r2", "r3", "r1"):
+        await sub.on_event(LoopEvent(LoopEventKind.MODEL_CALLED, run_id=run_id, turn=2))
+
+    by_run = {
+        (row["run_id"], row["turn"]): row["duration"] for row in _lines(stream) if row["turn"] == 2
+    }
+    assert by_run[("r2", 2)] == 98.0, "a run still inside the bound keeps its start time"
+    assert by_run[("r3", 2)] == 97.0, "the newest run is never the one evicted"
+    assert by_run[("r1", 2)] == 0.0, "the oldest run is the one the map forgets"
+
+
 def test_configure_json_lines_logging_is_idempotent_for_the_same_stream() -> None:
     stream = io.StringIO()
     logger = logging.getLogger(EVENTS_LOGGER + ".idempotent")
