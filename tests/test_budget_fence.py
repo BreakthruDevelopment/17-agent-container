@@ -145,10 +145,14 @@ def test_a_header_attribute_of_exactly_the_attr_cap_is_not_shortened() -> None:
     cap comes back one character LONGER than it went in -- `MAX_ATTR_CHARS` characters plus the
     ellipsis -- claiming in the header that the library cut something it did not.
 
-    `tool_use_id` is the attribute that carries this in from a real run: `AgentLoop._record` passes
-    `call.id` through to the header raw (`core/loop.py:601`). The tool name does **not** -- it goes
-    through `_safe_name` first, and `TOOL_NAME_PATTERN` caps a name at 64 characters, so a
-    200-character one arrives as `rejected-200-chars` and never reaches this branch. An earlier
+    `tool_use_id` is the attribute that carries this in from a real run: `AgentLoop._record`'s one
+    `fence_tool_output` call passes `tool_use_id=call.id` straight through, unexamined. The tool
+    name beside it does **not** -- it goes through `_safe_name` first, and `TOOL_NAME_PATTERN` caps
+    a name at 64 characters, so a 200-character one arrives as `rejected-200-chars`, and
+    `rejected-{len}-chars` would need a length of some 185 digits to reach this branch by that
+    route at all. (Cited by construct rather than by line: the first version of this sentence
+    pointed at a line number that was off by one and landed on `tool=safe`, the counter-example.)
+    An earlier
     version of this docstring cited the tool name and a review measured it; the conclusion held
     only because `fence_tool_output` is itself exported, which is a weaker claim than the one the
     sentence made.
