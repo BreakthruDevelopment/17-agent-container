@@ -164,10 +164,12 @@ async def test_cached_evicts_the_oldest_entry_and_not_the_one_it_just_stored() -
     hottest key -- every call a miss, the wrapped tool run every time, while `len()` still looked
     right. Measured on the mutation: the third key below is a miss on its immediate repeat.
 
-    The "served from memory" assertion is the proof. `len(cached) == 2` is a **guard** -- it
-    restates the bound the test above already owns, so that a failure here cannot be blamed on the
-    cache simply having kept everything. The oldest-key assertion pins the other end: without it, a
-    cache that evicted nothing would pass.
+    The "served from memory" assertion is the proof: it is the one that turns red under
+    `last=True`. `len(cached) == 2` is the **guard** on the other end, and it is the line that
+    fires if eviction stops happening at all -- measured, with the eviction replaced by `break`,
+    it fails first at `assert 3 == 2`. The oldest-key assertion is specificity rather than a
+    second proof: it fires only once that guard is gone. Stated this way round because the first
+    version of this docstring had the last two swapped, and a review measured it.
     """
     tool = EchoTool()
     cached = Cached(tool, max_entries=2)

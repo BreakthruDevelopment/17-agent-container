@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from agent_container.core import Budget, BudgetAlreadyStarted, ErrorCategory, fence_tool_output
-from agent_container.core.fence import MAX_TOOL_OUTPUT_CHARS, system_notice
+from agent_container.core.fence import MAX_ATTR_CHARS, MAX_TOOL_OUTPUT_CHARS, system_notice
 
 
 def test_a_fresh_budget_allows_a_call() -> None:
@@ -136,6 +136,36 @@ def test_fence_leaves_output_of_exactly_the_cap_alone() -> None:
     text = fence_tool_output(tool="t", tool_use_id="i", content=body, nonce="nxxxxxxxx")
     assert "truncated by the library" not in text
     assert body in text
+
+
+def test_a_header_attribute_of_exactly_the_attr_cap_is_not_shortened() -> None:
+    """The same boundary one cap down, and nothing referenced `MAX_ATTR_CHARS` at all before this.
+
+    `>` could be widened to `>=` with all 636 tests passing, and then an attribute of exactly the
+    cap comes back one character LONGER than it went in -- `MAX_ATTR_CHARS` characters plus the
+    ellipsis -- claiming in the header that the library cut something it did not. The tool name is
+    chosen by the model and reaches the header, so this is reachable from the public surface and
+    not only from `_attr`.
+
+    A first pass at this PR dismissed this site as an equivalent mutant on the strength of a probe
+    that searched the header for `"..."` while the code appends `"…"`. The probe could not have
+    detected the thing it was looking for, which is the defect family this whole PR is about, so
+    the honest fix is a test rather than a corrected one-off measurement.
+
+    The `+ 1` case is the **guard** pinning the other end; the equality assertion is the proof.
+    """
+    nonce = "nxxxxxxxx"
+    exact = "a" * MAX_ATTR_CHARS
+    header = fence_tool_output(tool=exact, tool_use_id="i", content="c", nonce=nonce).splitlines()[
+        0
+    ]
+    assert f'tool="{exact}"' in header
+    assert "…" not in header
+
+    over = fence_tool_output(
+        tool="a" * (MAX_ATTR_CHARS + 1), tool_use_id="i", content="c", nonce=nonce
+    ).splitlines()[0]
+    assert f'tool="{exact}…"' in over
 
 
 # --- regression: the fence header is not an escape hatch (review of PR #9, B1) ---
