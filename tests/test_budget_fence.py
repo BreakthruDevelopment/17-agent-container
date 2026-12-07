@@ -143,29 +143,44 @@ def test_a_header_attribute_of_exactly_the_attr_cap_is_not_shortened() -> None:
 
     `>` could be widened to `>=` with all 636 tests passing, and then an attribute of exactly the
     cap comes back one character LONGER than it went in -- `MAX_ATTR_CHARS` characters plus the
-    ellipsis -- claiming in the header that the library cut something it did not. The tool name is
-    chosen by the model and reaches the header, so this is reachable from the public surface and
-    not only from `_attr`.
+    ellipsis -- claiming in the header that the library cut something it did not.
 
-    A first pass at this PR dismissed this site as an equivalent mutant on the strength of a probe
-    that searched the header for `"..."` while the code appends `"…"`. The probe could not have
-    detected the thing it was looking for, which is the defect family this whole PR is about, so
-    the honest fix is a test rather than a corrected one-off measurement.
+    `tool_use_id` is the attribute that carries this in from a real run: `AgentLoop._record` passes
+    `call.id` through to the header raw (`core/loop.py:601`). The tool name does **not** -- it goes
+    through `_safe_name` first, and `TOOL_NAME_PATTERN` caps a name at 64 characters, so a
+    200-character one arrives as `rejected-200-chars` and never reaches this branch. An earlier
+    version of this docstring cited the tool name and a review measured it; the conclusion held
+    only because `fence_tool_output` is itself exported, which is a weaker claim than the one the
+    sentence made.
 
-    The `+ 1` case is the **guard** pinning the other end; the equality assertion is the proof.
+    That same pass dismissed this site as an equivalent mutant, on the strength of a probe that
+    searched the header for `"..."` while the code appends `"…"`. The probe could not have detected
+    the thing it was looking for, which is the defect family this whole PR is about, so the fix is
+    a test rather than a corrected one-off measurement.
+
+    Both equality assertions are **proofs** -- each kills the mutation on its own, through the
+    attribute a run really controls and through the one it does not. The `"…" not in header` line
+    is a third, independent killer rather than decoration: it is what catches an `_attr` that
+    shortens something at this length by any route. The `+ 1` case is the **guard** pinning the
+    other end, and it survives the mutation.
     """
     nonce = "nxxxxxxxx"
     exact = "a" * MAX_ATTR_CHARS
-    header = fence_tool_output(tool=exact, tool_use_id="i", content="c", nonce=nonce).splitlines()[
+    header = fence_tool_output(tool="t", tool_use_id=exact, content="c", nonce=nonce).splitlines()[
         0
     ]
-    assert f'tool="{exact}"' in header
+    assert f'id="{exact}"' in header
     assert "…" not in header
 
+    direct = fence_tool_output(tool=exact, tool_use_id="i", content="c", nonce=nonce).splitlines()[
+        0
+    ]
+    assert f'tool="{exact}"' in direct
+
     over = fence_tool_output(
-        tool="a" * (MAX_ATTR_CHARS + 1), tool_use_id="i", content="c", nonce=nonce
+        tool="t", tool_use_id="a" * (MAX_ATTR_CHARS + 1), content="c", nonce=nonce
     ).splitlines()[0]
-    assert f'tool="{exact}…"' in over
+    assert f'id="{exact}…"' in over
 
 
 # --- regression: the fence header is not an escape hatch (review of PR #9, B1) ---
