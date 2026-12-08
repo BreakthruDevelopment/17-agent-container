@@ -2,7 +2,7 @@
 
 > A consultancy that ships agents rebuilds the same loop, model call, tool contracts, retries, permissions and cost limits on every engagement. This library is that core, built once.
 
-**Show it:** `agent-container demo` on a recorded fixture. **Imported by:** apps 18, 19 and 20. **Package:** `agent_container` 0.2.0, git tag `v0.1.1`. Part of [30 apps in 30 days](https://github.com/BreakthruDevelopment/ai-dev-os).
+**Show it:** `agent-container demo` on a recorded fixture. **There is no deployed surface and no live URL** -- this is a library, not an application: no pages, no database, no auth, and nothing in it serves an endpoint. The deployable slice (17.7, a Lambda health check) was cut on 2026-11-22 as the lowest-value item in the repo, so the check that stands in for a live smoke is CI's own, which builds the wheel and runs the demo from it. **Imported by:** apps 18, 19 and 20. **Package:** `agent_container` 0.2.0, git tag `v0.1.1`. Part of [30 apps in 30 days](https://github.com/BreakthruDevelopment/ai-dev-os).
 
 ## What this app does
 
